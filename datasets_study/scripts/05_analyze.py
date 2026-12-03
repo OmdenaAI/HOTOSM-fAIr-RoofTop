@@ -164,7 +164,7 @@ def main():
     head = results.get("dino", results["handcrafted"])
     lines = [f"# Roof class separability, zoom {args.zoom}", "",
              f"{len(meta)} roofs from {meta['dataset'].nunique()} datasets. Cross-validation keeps each "
-             "z16 block (about 600 m) in one fold.", "", "## Roofs analysed", "", md(counts, "d"), "",
+             "z16 block (about 600 m) in one fold.", "", "## Roofs analysed", "", counts.astype(str).to_markdown(), "",
              "## Macro-F1 of a linear probe, per feature set", "",
              md(pd.Series({k: v["macro"] for k, v in results.items()}, name="macro_f1").to_frame()), "",
              f"## Per-class probe scores ({'dino' if 'dino' in results else 'handcrafted'})", "",
