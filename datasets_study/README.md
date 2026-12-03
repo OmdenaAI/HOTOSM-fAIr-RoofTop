@@ -1,0 +1,81 @@
+# Datasets study: how distinguishable are the roof classes?
+
+This is step 2 of the class-selection plan agreed with HOT:
+
+1. Find the most common classes across the datasets (done: class-distribution survey).
+2. **Study the class distribution and the samples, visually and statistically, to see how
+   distinguishable the classes are.** This folder.
+3. Reduce the problem to 4 or 5 classes and group the minor ones into "other", keeping the
+   classes humanitarian work needs.
+
+Run it on Colab with [`notebooks/datasets_study_colab.ipynb`](../notebooks/datasets_study_colab.ipynb).
+Outputs go to Google Drive.
+
+## Sources
+
+| Dataset | Labels | Imagery used for the crops |
+|---|---|---|
+| HOT `fAIr-guru-td-roof-type` | OSM `roof:material`, from the dataset's `labels.parquet` (Hugging Face) | OpenAerialMap XYZ tiles, as fAIr serves them |
+| Open Cities AI Challenge (Dar, Accra, Kampala, Monrovia, Pointe-Noire) | OSM `roof:material` / `building:roof` in the challenge label files (source.coop) | The challenge GeoTIFFs, read remotely and warped to the XYZ grid |
+| Nacala-Roof-Material | Authors' checked label (`mater_id`) in the dataset archives (ERDA) | The dataset's GeoTIFFs, only the ones needed are downloaded |
+| KakumaAerial | OSM `roof:material` in the Zenodo labels file | OpenAerialMap XYZ tiles of the Nov 2022 flights |
+
+Raw tag values are merged into study classes in [`roofstudy/taxonomy.py`](roofstudy/taxonomy.py).
+Small classes such as wood are kept on purpose: step 2 decides what to merge.
+
+## How a roof is studied
+
+- **Same view as fAIr.** Each roof is cut from Web-Mercator pixels at zoom 19 (about 30 cm) and
+  zoom 20 (about 15 cm). OAM sources come as served; GeoTIFF sources are resampled
+  nearest-neighbour from overviews and JPEG q85 round-tripped, close to HOT's TiTiler.
+- **Similar neighbourhoods.** Every roof gets a block id, the XYZ z16 tile (about 600 m). The sample
+  favours blocks that hold several classes, and every cross-validation keeps a block in one fold.
+- **Features.**
+  - Hand-crafted, on roof pixels only: colour (CIELAB, HSV), texture (LBP, GLCM, edges), shape
+    (area, compactness, elongation).
+  - DINOv2-base embeddings (frozen, Apache-2.0), pooled over the roof's patches.
+
+## What the analysis reports (`05_analyze.py`)
+
+| Output | Question it answers |
+|---|---|
+| PCA, t-SNE, UMAP, coloured by class **and** by dataset | Do roofs group by material, or by where they came from? |
+| Linear probe: per-class F1, macro-F1, confusion matrix | Which classes can a simple model already tell apart? |
+| Pairwise class AUC | Which pairs are hard (merge candidates)? |
+| Class-centroid dendrogram | Which classes sit close together? |
+| Dataset identity within a class | Is "thatch" really "Nacala"? (shortcut risk) |
+| Train on dataset A, test on B | Does a class carry over to a new place? |
+| Silhouette by class vs by dataset | Is the source a stronger signal than the material? |
+| KS statistic D on hand-crafted features | Which single feature separates two classes; how far the same class shifts between datasets |
+
+Read `results/z19/summary.md` first. Its hints use starting thresholds
+(AUC < 0.80, probe F1 < 0.50) that are judgement calls, not standards.
+
+## Running locally
+
+```bash
+cd datasets_study
+pip install -e ".[dino,umap]"
+python scripts/01_build_roof_index.py --out ./out
+python scripts/02_sample_roofs.py --out ./out
+python scripts/03_render_crops.py --out ./out --cache ./cache --limit 200   # quick test
+python scripts/04_extract_features.py --out ./out
+python scripts/05_analyze.py --out ./out --zoom 19
+python scripts/06_contact_sheets.py --out ./out --zoom 19
+```
+
+## Output layout
+
+```text
+<out>/
+  label_cache/          downloaded label files
+  index/                roofs.parquet, class_counts.csv, sample.parquet, sample_counts.csv
+  crops/z19, crops/z20  part-NNNN.parquet (PNG crop + roof mask per roof), failures.csv
+  features/             z19_handcrafted.parquet, z19_dino.npz, ...
+  results/z19, z20      summary.md, <feature set>/*.png|csv, ks_*.csv, contact_sheets/
+```
+
+## Licences
+
+The crops are derived from CC-BY-4.0 and CC-BY-SA-4.0 imagery (Nacala). They stay in your Drive for
+analysis and are not redistributed.

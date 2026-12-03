@@ -1,0 +1,139 @@
+"""Render roof crops the way fAIr sees imagery: Web-Mercator XYZ pixels at a given zoom.
+
+- TMS sources (HOT, Kakuma: OpenAerialMap) are fetched as served, tile by tile, then stitched.
+- Raster sources (Open Cities COGs, Nacala GeoTIFFs) are warped onto the same pixel grid with
+  nearest-neighbour resampling from the nearest overview, then JPEG q85 round-tripped, which is
+  close to what HOT's TiTiler serves.
+"""
+import hashlib
+import io
+import json
+import threading
+from pathlib import Path
+
+import numpy as np
+import requests
+from PIL import Image
+from rasterio import features as rio_features
+from requests.adapters import HTTPAdapter, Retry
+
+from .geo import TILE_SIZE, window_transform
+
+JPEG_QUALITY = 85
+_local = threading.local()
+
+
+def _session():
+    if not hasattr(_local, "session"):
+        s = requests.Session()
+        s.mount("https://", HTTPAdapter(max_retries=Retry(total=4, backoff_factor=1,
+                                                          status_forcelist=(429, 500, 502, 503, 504))))
+        _local.session = s
+    return _local.session
+
+
+class TileFetcher:
+    """XYZ tile download with an on-disk cache. A missing tile (404) is cached as empty."""
+
+    def __init__(self, cache_dir):
+        self.cache = Path(cache_dir)
+
+    def get(self, template, z, x, y):
+        url = template.format(z=z, x=x, y=y)
+        path = self.cache / hashlib.sha1(url.encode()).hexdigest()[:2] / hashlib.sha1(url.encode()).hexdigest()
+        if path.exists():
+            data = path.read_bytes()
+        else:
+            r = _session().get(url, timeout=60)
+            if r.status_code in (204, 404):
+                data = b""
+            else:
+                r.raise_for_status()
+                data = r.content
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        if not data:
+            return None
+        img = Image.open(io.BytesIO(data))
+        if img.size != (TILE_SIZE, TILE_SIZE):
+            img = img.resize((TILE_SIZE, TILE_SIZE), Image.BILINEAR)
+        return np.asarray(img.convert("RGBA"))
+
+
+def render_tms(template, px0, py0, size, zoom, fetcher):
+    """Return (rgb uint8 HxWx3, valid bool HxW) for a window in global pixel coordinates."""
+    rgba = np.zeros((size, size, 4), np.uint8)
+    tx0, ty0 = px0 // TILE_SIZE, py0 // TILE_SIZE
+    tx1, ty1 = (px0 + size - 1) // TILE_SIZE, (py0 + size - 1) // TILE_SIZE
+    for ty in range(ty0, ty1 + 1):
+        for tx in range(tx0, tx1 + 1):
+            tile = fetcher.get(template, zoom, tx, ty)
+            if tile is None:
+                continue
+            gx0, gy0 = tx * TILE_SIZE, ty * TILE_SIZE
+            sx0, sy0 = max(px0, gx0), max(py0, gy0)
+            sx1, sy1 = min(px0 + size, gx0 + TILE_SIZE), min(py0 + size, gy0 + TILE_SIZE)
+            rgba[sy0 - py0:sy1 - py0, sx0 - px0:sx1 - px0] = tile[sy0 - gy0:sy1 - gy0, sx0 - gx0:sx1 - gx0]
+    rgb = rgba[..., :3]
+    # JPEG tiles carry no alpha: treat pure black (TiTiler's nodata fill) as missing too.
+    valid = (rgba[..., 3] > 0) & (rgb.max(axis=2) > 0)
+    return rgb, valid
+
+
+def render_raster(path, px0, py0, size, zoom):
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+
+    transform = window_transform(px0, py0, zoom)
+    with rasterio.open(path) as src, WarpedVRT(src, crs="EPSG:3857", transform=transform, width=size,
+                                               height=size, resampling=Resampling.nearest) as vrt:
+        bands = vrt.read(indexes=[1, 2, 3])
+        valid = vrt.dataset_mask() > 0
+        if src.count >= 4:
+            valid &= vrt.read(4) > 0
+    rgb = np.ascontiguousarray(bands.transpose(1, 2, 0)).astype(np.uint8)
+    rgb[~valid] = 0
+    buf = io.BytesIO()
+    Image.fromarray(rgb).save(buf, format="JPEG", quality=JPEG_QUALITY)
+    rgb = np.asarray(Image.open(buf).convert("RGB"))
+    return rgb, valid
+
+
+def roof_mask(geom_merc, px0, py0, size, zoom):
+    transform = window_transform(px0, py0, zoom)
+    return rio_features.rasterize([(geom_merc, 1)], out_shape=(size, size), transform=transform,
+                                  fill=0, all_touched=False, dtype=np.uint8).astype(bool)
+
+
+class NacalaFiles:
+    """Extract only the Nacala GeoTIFFs we need from the remote zip archives (they are deflated)."""
+
+    def __init__(self, cache_dir):
+        self.cache = Path(cache_dir)
+        self._lock = threading.Lock()
+
+    def path(self, ref):
+        spec = json.loads(ref)
+        dest = self.cache / spec["member"].replace("/", "__")
+        with self._lock:
+            if not dest.exists():
+                from remotezip import RemoteZip
+
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with RemoteZip(spec["zip"]) as z, open(dest.with_suffix(".part"), "wb") as out:
+                    with z.open(spec["member"]) as member:
+                        while chunk := member.read(1 << 22):
+                            out.write(chunk)
+                dest.with_suffix(".part").rename(dest)
+        return str(dest)
+
+
+def encode_png(array):
+    buf = io.BytesIO()
+    Image.fromarray(array).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def decode_png(data):
+    return np.asarray(Image.open(io.BytesIO(data)))
