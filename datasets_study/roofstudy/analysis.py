@@ -163,3 +163,44 @@ def ks_between_datasets(F, y, datasets, min_n=20):
                 d = ks_2samp(F[col][(y == cls) & (datasets == a)], F[col][(y == cls) & (datasets == b)]).statistic
                 rows.append({"class": cls, "dataset_a": a, "dataset_b": b, "feature": col, "D": d})
     return pd.DataFrame(rows)
+
+
+def within_dataset(X, y, datasets, groups, order, min_n=20):
+    """Separability measured inside each dataset, so the source cannot help the probe.
+
+    Pooled scores can be inflated when two classes come mostly from different datasets: the probe
+    then separates the datasets, not the materials. Here every probe sees one dataset only.
+    Returns (per-class F1 rows, pairwise AUC rows), both in long form with a `dataset` column.
+    """
+    f1_rows, auc_rows = [], []
+    for name in sorted(set(datasets)):
+        in_ds = datasets == name
+        labels = [c for c in order if (in_ds & (y == c)).sum() >= min_n]
+        if len(labels) < 2:
+            continue
+        idx = np.where(in_ds & np.isin(y, labels))[0]
+        table, _, macro = probe_report(X[idx], y[idx], groups[idx], labels)
+        for cls, row in table.iterrows():
+            f1_rows.append({"dataset": name, "class": cls, "f1": row["f1"], "n": int(row["n"]),
+                            "classes_in_test": len(labels), "macro_f1": macro})
+        auc = pairwise_auc(X[idx], y[idx], groups[idx], labels, min_n)
+        for a, b in itertools.combinations(labels, 2):
+            auc_rows.append({"dataset": name, "class_a": a, "class_b": b, "auc": auc.loc[a, b],
+                             "n_pair": int(min((y[idx] == a).sum(), (y[idx] == b).sum()))})
+    return pd.DataFrame(f1_rows), pd.DataFrame(auc_rows)
+
+
+def within_auc_matrix(auc_rows, order):
+    """Class x class matrix of within-dataset AUC, averaged over the datasets that hold both
+    classes (weighted by the smaller class count). NaN = no dataset holds both."""
+    if not len(auc_rows):
+        return pd.DataFrame(), pd.DataFrame()
+    ok = auc_rows.dropna(subset=["auc"])
+    labels = [c for c in order if c in set(ok["class_a"]) | set(ok["class_b"])]
+    mean = pd.DataFrame(np.nan, index=labels, columns=labels)
+    where = pd.DataFrame("", index=labels, columns=labels)
+    for (a, b), g in ok.groupby(["class_a", "class_b"]):
+        v = np.average(g["auc"], weights=g["n_pair"])
+        mean.loc[a, b] = mean.loc[b, a] = v
+        where.loc[a, b] = where.loc[b, a] = "+".join(g["dataset"])
+    return mean, where

@@ -41,7 +41,8 @@ Small classes such as wood are kept on purpose: step 2 decides what to merge.
 |---|---|
 | PCA, t-SNE, UMAP, coloured by class **and** by dataset | Do roofs group by material, or by where they came from? |
 | Linear probe: per-class F1, macro-F1, confusion matrix | Which classes can a simple model already tell apart? |
-| Pairwise class AUC | Which pairs are hard (merge candidates)? |
+| Pairwise class AUC, all datasets pooled | Which pairs are hard? Can be inflated by the source |
+| Per-class F1 and pairwise AUC inside each dataset | Same questions with the source held fixed; the merge hints use this |
 | Class-centroid dendrogram | Which classes sit close together? |
 | Dataset identity within a class | Is "thatch" really "Nacala"? (shortcut risk) |
 | Train on dataset A, test on B | Does a class carry over to a new place? |
