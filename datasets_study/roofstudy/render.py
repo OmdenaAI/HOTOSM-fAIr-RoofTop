@@ -17,7 +17,7 @@ from PIL import Image
 from rasterio import features as rio_features
 from requests.adapters import HTTPAdapter, Retry
 
-from .geo import TILE_SIZE, window_transform
+from .geo import TILE_SIZE, crop_window, to_mercator, window_transform
 
 JPEG_QUALITY = 85
 _local = threading.local()
@@ -104,6 +104,41 @@ def roof_mask(geom_merc, px0, py0, size, zoom):
     transform = window_transform(px0, py0, zoom)
     return rio_features.rasterize([(geom_merc, 1)], out_shape=(size, size), transform=transform,
                                   fill=0, all_touched=False, dtype=np.uint8).astype(bool)
+
+
+def render_roof(row, zoom, fetcher, nacala, min_side=24.0, scale=1.6, max_px=768, min_valid=0.9):
+    """Render one roof row of the index. Tries each image reference until one covers the roof.
+
+    Returns ((rgb, roof_mask_with_imagery, valid_fraction, size, (px0, py0, valid)), None) or (None, reason).
+    """
+    geom = to_mercator(row.geometry)
+    px0, py0, size = crop_window(geom, row.lat, zoom, min_side, scale)
+    if size > max_px:
+        return None, "too large"
+    roof = roof_mask(geom, px0, py0, size, zoom)
+    if roof.sum() == 0:
+        return None, "empty mask"
+    if row.img_kind == "tms":
+        refs = json.loads(row.img_ref)
+    elif row.dataset == "nacala":
+        refs = [nacala.path(row.img_ref)]
+    else:
+        refs = [row.img_ref]
+    best = None
+    for ref in refs:
+        if row.img_kind == "tms":
+            rgb, valid = render_tms(ref, px0, py0, size, zoom, fetcher)
+        else:
+            rgb, valid = render_raster(ref, px0, py0, size, zoom)
+        frac = float((roof & valid).sum() / roof.sum())
+        if best is None or frac > best[2]:
+            best = (rgb, roof & valid, frac, valid)
+        if frac >= min_valid:
+            break
+    rgb, mask, frac, valid = best
+    if frac < min_valid:
+        return None, f"imagery covers {frac:.0%} of roof"
+    return (rgb, mask, frac, size, (px0, py0, valid)), None
 
 
 class NacalaFiles:

@@ -8,7 +8,6 @@ Output: <out>/crops/z<zoom>/part-NNNN.parquet (roof_id, rgb_png, mask_png, valid
 Re-running skips roofs already rendered, so a Colab disconnect only loses the current part.
 """
 import argparse
-import json
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -16,8 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
 from tqdm.auto import tqdm
 
-from roofstudy.geo import crop_window, to_mercator
-from roofstudy.render import NacalaFiles, TileFetcher, encode_png, render_raster, render_tms, roof_mask
+from roofstudy.render import NacalaFiles, TileFetcher, encode_png, render_roof
 from roofstudy.store import Store, setup_logging
 
 log = logging.getLogger("render")
@@ -33,33 +31,10 @@ GDAL_ENV = {
 
 
 def render_one(row, zoom, args, fetcher, nacala):
-    geom = to_mercator(row.geometry)
-    px0, py0, size = crop_window(geom, row.lat, zoom, args.min_side, args.scale)
-    if size > args.max_px:
-        return None, "too large"
-    roof = roof_mask(geom, px0, py0, size, zoom)
-    if roof.sum() == 0:
-        return None, "empty mask"
-    best = None
-    if row.img_kind == "tms":
-        refs = json.loads(row.img_ref)
-    elif row.dataset == "nacala":
-        refs = [nacala.path(row.img_ref)]
-    else:
-        refs = [row.img_ref]
-    for ref in refs:
-        if row.img_kind == "tms":
-            rgb, valid = render_tms(ref, px0, py0, size, zoom, fetcher)
-        else:
-            rgb, valid = render_raster(ref, px0, py0, size, zoom)
-        frac = float((roof & valid).sum() / roof.sum())
-        if best is None or frac > best[2]:
-            best = (rgb, roof & valid, frac)
-        if frac >= args.min_valid:
-            break
-    rgb, mask, frac = best
-    if frac < args.min_valid:
-        return None, f"imagery covers {frac:.0%} of roof"
+    out, err = render_roof(row, zoom, fetcher, nacala, args.min_side, args.scale, args.max_px, args.min_valid)
+    if out is None:
+        return None, err
+    rgb, mask, frac, size, _ = out
     return {"roof_id": row.roof_id, "rgb_png": encode_png(rgb), "mask_png": encode_png(mask.astype("uint8") * 255),
             "valid_frac": frac, "size": size}, None
 

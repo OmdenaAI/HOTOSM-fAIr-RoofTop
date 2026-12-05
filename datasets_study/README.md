@@ -63,7 +63,19 @@ python scripts/03_render_crops.py --out ./out --cache ./cache --limit 200   # qu
 python scripts/04_extract_features.py --out ./out
 python scripts/05_analyze.py --out ./out --zoom 19
 python scripts/06_contact_sheets.py --out ./out --zoom 19
+python scripts/07_audit_outlines.py --out ./out --cache ./cache --dataset kakuma   # then label, then --summarise
 ```
+
+## Outline audit (`07_audit_outlines.py`)
+
+Kakuma's OSM outlines (2024) are newer than its imagery (2022), so some sit on bare ground. The audit
+scores every outline of a dataset against the ground around it (colour difference, edge strength, and
+whether a building sits one or two roof widths away), and draws a random sample on numbered review
+sheets. Label those in `review_labels.csv` (present / shifted / empty / unclear) and rerun with
+`--summarise` for the empty share with a 95% interval, how well each score finds empty outlines, and
+`flags.csv`: a per-roof flag from a model on the scores, cut to keep 95% of the good outlines.
+The 235 Kakuma labels from the first audit (zoom 20, seed 0) are in `labels/kakuma_review_labels.csv`;
+copy them into the audit folder to reuse them.
 
 ## Output layout
 
@@ -74,6 +86,7 @@ python scripts/06_contact_sheets.py --out ./out --zoom 19
   crops/z19, crops/z20  part-NNNN.parquet (PNG crop + roof mask per roof), failures.csv
   features/             z19_handcrafted.parquet, z19_dino.npz, ...
   results/z19, z20      summary.md, <feature set>/*.png|csv, ks_*.csv, contact_sheets/
+  results/audit_kakuma  scores.csv, review_NN.jpg, review_ids.csv, review_labels.csv, summary.md
 ```
 
 ## Licences
