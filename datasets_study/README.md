@@ -64,6 +64,7 @@ python scripts/04_extract_features.py --out ./out
 python scripts/05_analyze.py --out ./out --zoom 19
 python scripts/06_contact_sheets.py --out ./out --zoom 19
 python scripts/07_audit_outlines.py --out ./out --cache ./cache --dataset kakuma   # then label, then --summarise
+python scripts/08_audit_class.py --out ./out --cache ./cache --dataset oc_dar --cls tiles   # then label, then --summarise
 ```
 
 ## Outline audit (`07_audit_outlines.py`)
@@ -77,6 +78,18 @@ sheets. Label those in `review_labels.csv` (present / shifted / empty / unclear)
 The 235 Kakuma labels from the first audit (zoom 20, seed 0) are in `labels/kakuma_review_labels.csv`;
 copy them into the audit folder to reuse them.
 
+## Class audit (`08_audit_class.py`)
+
+Dar es Salaam's labels are noisy, but most tiles roofs come from Dar. This step keeps a clean
+subset of one class of one dataset. It renders every roof of `--dataset`/`--cls`, embeds it with
+frozen DINOv2, and draws a random sample on numbered review sheets (the sample is rendered first, so
+it can be judged while the rest renders). Write what each sampled roof really is into
+`review_labels.csv` (for example tiles / metal / concrete / empty / unclear) and rerun with
+`--summarise`. It reports each label's share with a 95% interval, fits a logistic filter on the
+embeddings (cross-validated by z16 block), cuts it where the kept roofs reach `--precision`
+(default 90% really `--cls`), and writes `keep.csv` with a probability and a keep flag per roof.
+Judged roofs keep the reviewer's verdict.
+
 ## Output layout
 
 ```text
@@ -87,6 +100,7 @@ copy them into the audit folder to reuse them.
   features/             z19_handcrafted.parquet, z19_dino.npz, ...
   results/z19, z20      summary.md, <feature set>/*.png|csv, ks_*.csv, contact_sheets/
   results/audit_kakuma  scores.csv, review_NN.jpg, review_ids.csv, review_labels.csv, summary.md
+  results/audit_oc_dar_tiles  embeddings.npz, review_NN.jpg, review_ids.csv, review_labels.csv, summary.md, keep.csv
 ```
 
 ## Licences
