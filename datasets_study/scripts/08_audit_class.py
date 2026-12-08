@@ -85,13 +85,25 @@ def pick_cut(p, y, precision):
 def summarise(out_dir, roofs, cls, precision):
     from sklearn.metrics import roc_auc_score
 
-    lab = pd.read_csv(out_dir / "review_labels.csv").dropna(subset=["label"])
-    lab = lab[lab["label"].astype(str).str.strip() != ""]
+    path = out_dir / "review_labels.csv"
+    raw = pd.read_csv(path, dtype=str, keep_default_na=False)
+    raw["label"] = raw["label"].str.strip().str.lower()
+    lab = raw[raw["label"] != ""]
     data = np.load(out_dir / "embeddings.npz")
     ids, X = data["ids"], data["emb"]
     pos = {r: i for i, r in enumerate(ids)}
     lab = lab[lab["roof_id"].isin(pos)]
     n = len(lab)
+    judged = lab[lab["label"] != "unclear"]
+    y = (judged["label"] == cls).to_numpy().astype(int)
+    if len(set(y)) < 2:
+        raise SystemExit(
+            f"Cannot fit the filter from {path}: {len(raw)} rows, {(raw['label'] != '').sum()} with a label, "
+            f"{n} of those match an embedded roof_id, {len(judged)} are not 'unclear', "
+            f"{int(y.sum())} say '{cls}'.\n"
+            "Fill the label column (one word per roof, e.g. " + cls + " / metal / empty / unclear), keep the "
+            "roof_id column as written, and make sure the file on Drive is saved. The filter needs judged "
+            f"roofs that are {cls} and roofs that are not.")
     lines = [f"# Is it really {cls}? {roofs['dataset'].iloc[0]}, {len(roofs)} roofs labelled {cls}", "",
              f"{n} random roofs judged by eye.", "", "| Judged as | Roofs | Share | 95% interval |",
              "|---|--:|--:|--:|"]
@@ -99,8 +111,6 @@ def summarise(out_dir, roofs, cls, precision):
         lo, hi = wilson(k, n)
         lines.append(f"| {label} | {k} | {k / n:.0%} | {lo:.0%}-{hi:.0%} |")
 
-    judged = lab[lab["label"] != "unclear"]
-    y = (judged["label"] == cls).to_numpy().astype(int)
     rows = [pos[r] for r in judged["roof_id"]]
     blocks = roofs.set_index("roof_id").loc[judged["roof_id"], "block"].to_numpy()
     p, model = cv_probability(X[rows], y, blocks)
