@@ -122,6 +122,7 @@ def summarise(out_dir, roofs, cls, precision):
         verdict = dict(zip(judged["roof_id"], judged["label"] == cls))
         keep["judged"] = keep["roof_id"].map(lab.set_index("roof_id")["label"])
         keep.loc[keep["roof_id"].isin(verdict), "keep"] = keep["roof_id"].map(verdict)
+        keep["keep"] = keep["keep"].astype(bool)
         meta = roofs.set_index("roof_id")[["site", "block"]]
         keep = keep.join(meta, on="roof_id")
         by_site = keep.groupby("site")["keep"].agg(["sum", "count"]).sort_values("sum", ascending=False)
