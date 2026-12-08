@@ -1,0 +1,130 @@
+"""Training-set plan (step 9): which roof goes to which group and split.
+
+Groups (data/class_mapping.md, decisions of 2026-12-08):
+  base       all training sources except HOT: Nacala, Kakuma (outline filter applied), Kampala,
+             Monrovia, and the filter-kept tiles/concrete roofs of five Dar scenes
+  hot        HOT's guru set, kept apart for the fine-tuning experiment
+  test_dar   the other Dar scenes (hard test set)
+  test_acc   Accra (hard test set)
+  test_ptn   Port-au-Prince (evaluation only, after its visual check)
+
+base and hot are split by z17 block (about 300 m) into train / val / test, keeping each class
+close to the target shares, so that neighbouring buildings never sit on both sides of a split.
+"""
+import math
+
+import numpy as np
+import pandas as pd
+
+from .geo import TILE_SIZE, crop_window, to_mercator
+from .taxonomy import FINAL_CLASSES, final_class
+
+DAR_TRAIN_SCENES = ("dar_63c3f9", "dar_385a0e", "dar_24a7d8", "dar_f883a0", "dar_0a4c40")
+BASE_SOURCES = ("nacala", "kakuma", "oc_kam", "oc_mon")
+TEST_SOURCES = {"oc_dar": "test_dar", "oc_acc": "test_acc", "oc_ptn": "test_ptn"}
+SPLIT_GROUPS = ("base", "hot")
+
+
+def assign_groups(roofs, kakuma_flagged=(), audit_keep=None):
+    """Add cls_final, group, clean and drop columns. Rows with a drop reason are not used.
+
+    kakuma_flagged: roof_ids flagged by the step-7 outline filter.
+    audit_keep: {roof_id: kept} from the step-8 keep.csv files. clean is that verdict for audited
+                roofs and NA for every other roof.
+    """
+    df = roofs.copy()
+    df["cls_final"] = df["class_raw"].map(final_class)
+    df["group"] = None
+    df["drop"] = None
+    df["clean"] = df["roof_id"].map(audit_keep or {}).astype("boolean")
+
+    df.loc[df["dataset"] == "hot", "group"] = "hot"
+    df.loc[df["dataset"].isin(BASE_SOURCES), "group"] = "base"
+    for dataset, group in TEST_SOURCES.items():
+        df.loc[df["dataset"] == dataset, "group"] = group
+
+    # Dar training scenes: only the audited roofs the filter kept go to base; the rest is unused.
+    dar_train = (df["dataset"] == "oc_dar") & df["site"].isin(DAR_TRAIN_SCENES)
+    kept = df["clean"].fillna(False).astype(bool)  # NA = not audited = not kept
+    df.loc[dar_train & kept, "group"] = "base"
+    df.loc[dar_train & ~kept, "drop"] = "Dar training scene, not a filter-kept roof"
+
+    df.loc[df["roof_id"].isin(set(kakuma_flagged)), "drop"] = "Kakuma outline flagged (step 7)"
+    df.loc[df["group"].isna() & df["drop"].isna(), "drop"] = "source not used"
+    df.loc[df["cls_final"].isna() & df["drop"].isna(), "drop"] = "no final class (ignored tag)"
+    return df
+
+
+def cap_class(df, cls="metal", cap=3000, seed=0):
+    """Keep at most `cap` roofs of `cls` per dataset and group; mark the rest dropped."""
+    df = df.copy()
+    live = df["drop"].isna() & (df["cls_final"] == cls)
+    rng = np.random.default_rng(seed)
+    for _, idx in df[live].groupby(["dataset", "group"]).groups.items():
+        if len(idx) > cap:
+            extra = rng.choice(np.asarray(idx), len(idx) - cap, replace=False)
+            df.loc[extra, "drop"] = f"{cls} cap ({cap} per source)"
+    return df
+
+
+def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0):
+    """Add split (train / val / test) and split_block columns.
+
+    base and hot are split per dataset by XYZ block at `block_zoom` (z17 is about 300 m), so that
+    neighbouring buildings stay on one side. Blocks are assigned greedily, largest first: each goes
+    to the split it brings closest to its per-class targets (distance weighted by 1 / class size,
+    so rare classes count as much as metal). This keeps every class near the target shares even
+    when a source has few, uneven blocks. Groups other than
+    base and hot are test-only (split = "test").
+    """
+    from .geo import block_id
+
+    df = df.copy()
+    df["split"] = None
+    df["split_block"] = [block_id(x, y, block_zoom) for x, y in zip(df["lon"], df["lat"])]
+    live = df["drop"].isna()
+    df.loc[live & ~df["group"].isin(SPLIT_GROUPS), "split"] = "test"
+    shares = {"test": test, "val": val, "train": 1 - test - val}
+    rng = np.random.default_rng(seed)
+    for _, part in df[live & df["group"].isin(SPLIT_GROUPS)].groupby(["dataset", "group"]):
+        counts = pd.crosstab(part["split_block"], part["cls_final"])
+        total = counts.sum()
+        weight = 1 / total
+        filled = {s: pd.Series(0.0, index=counts.columns) for s in shares}
+        order = counts.index[np.lexsort((rng.random(len(counts)), -counts.sum(axis=1).to_numpy()))]
+        assign = {}
+        for block in order:
+            n = counts.loc[block]
+
+            def change(s):  # how much closer (negative) or further this block moves split s from its targets
+                target = shares[s] * total
+                return float((weight * ((filled[s] + n - target).abs() - (filled[s] - target).abs())).sum())
+
+            best = min(shares, key=lambda s: (change(s), s != "train"))
+            filled[best] += n
+            assign[block] = best
+        df.loc[part.index, "split"] = part["split_block"].map(assign)
+    return df
+
+
+def roof_tiles(geom, lat, zoom, min_side=24.0, scale=1.6):
+    """XYZ tiles (x, y) covering the roof's crop window, the same window the study used."""
+    px0, py0, size = crop_window(to_mercator(geom), lat, zoom, min_side, scale)
+    x0, y0 = px0 // TILE_SIZE, py0 // TILE_SIZE
+    x1, y1 = (px0 + size - 1) // TILE_SIZE, (py0 + size - 1) // TILE_SIZE
+    return [(x, y) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)], size
+
+
+def counts_table(df):
+    live = df[df["drop"].isna()]
+    t = pd.crosstab([live["group"], live["split"]], live["cls_final"]).reindex(columns=FINAL_CLASSES, fill_value=0)
+    t["total"] = t.sum(axis=1)
+    return t
+
+
+def human_bytes(n):
+    if n <= 0:
+        return "0 B"
+    units = ["B", "KB", "MB", "GB", "TB"]
+    i = min(int(math.log(n, 1024)), len(units) - 1)
+    return f"{n / 1024 ** i:.1f} {units[i]}"

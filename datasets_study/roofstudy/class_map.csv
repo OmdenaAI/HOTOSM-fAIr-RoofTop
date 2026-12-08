@@ -1,0 +1,97 @@
+raw_value,final_class,note
+asbestos,other,decided 2026-12-08: asbestos merged into other
+eternit,other,decided 2026-12-08: asbestos merged into other; Eternit = fibre-cement brand
+no roof,other,decided 2026-12-08: no_roof merged into other
+open,other,decided 2026-12-08: no_roof merged into other
+underconstruction,other,decided 2026-12-08: no_roof merged into other
+under construction,other,decided 2026-12-08: no_roof merged into other
+open roof,other,decided 2026-12-08: no_roof merged into other
+concrete,concrete,
+cement,concrete,
+metal;tile,ignore,mixed materials in one tag
+metal;concrete,ignore,mixed materials in one tag
+unknown,ignore,no material given
+concrete;metal,ignore,mixed materials in one tag
+mixed,ignore,no material given
+wood;metal,ignore,mixed materials in one tag
+canvas;metal,ignore,mixed materials in one tag
+metal;plastic,ignore,mixed materials in one tag
+metal;wood,ignore,mixed materials in one tag
+tile;concrete,ignore,mixed materials in one tag
+concrete;wood,ignore,mixed materials in one tag
+ceramic;metal,ignore,mixed materials in one tag
+metal_sheet;concrete,ignore,mixed materials in one tag
+nill,ignore,no material given
+tile;metal,ignore,mixed materials in one tag
+wood;metal;concrete,ignore,mixed materials in one tag
+wood;tile,ignore,mixed materials in one tag
+concrete;metal;tile,ignore,mixed materials in one tag
+concrete;tile,ignore,mixed materials in one tag
+metal;cement,ignore,mixed materials in one tag
+metal;cement;concrete,ignore,mixed materials in one tag
+none,ignore,no material given
+wood;metal;plastic,ignore,mixed materials in one tag
+concrete;cement;metal,ignore,mixed materials in one tag
+hybrid,ignore,no material given
+metal;slate,ignore,mixed materials in one tag
+metal;thatch,ignore,mixed materials in one tag
+metal;tile;concrete,ignore,mixed materials in one tag
+null,ignore,no material given
+purpuilus,ignore,no material given
+rubber;metal,ignore,mixed materials in one tag
+thatch;metal;wood,ignore,mixed materials in one tag
+tile;cement,ignore,mixed materials in one tag
+tile;thatch,ignore,mixed materials in one tag
+tiles;metal,ignore,mixed materials in one tag
+wood:metal,ignore,mixed materials in one tag
+wood;concrete,ignore,mixed materials in one tag
+wood;metal;tile,ignore,mixed materials in one tag
+wood;tile;concrete,ignore,mixed materials in one tag
+metal,metal,
+metal_sheet,metal,
+cgi,metal,
+aluminium,metal,"Port-au-Prince tags all 1,625 buildings aluminium: looks bulk-tagged, check before use"
+metal_sheets,metal,
+industrial_troughed_sheet,metal,
+corrugated_iron,metal,
+corrugated_iron_sheets,metal,
+corrugated iron,metal,
+corrugated,metal,
+iron sheets,metal,
+ironsheets,metal,
+iron sheet,metal,
+metal_panel,metal,
+metal;iron sheets,metal,repeated synonyms
+metal;ironsheets,metal,repeated synonyms
+copper,metal,
+corrugated rion,metal,
+corrugated:iron,metal,
+corrugatted_iron,metal,
+courrugated iron,metal,
+metal and solar_panels,metal,solar panels on a metal roof
+metal_panels,metal,
+wood,other,Dar wood is mostly rusty metal (study step 2)
+slate,other,"in Ghana ""slate"" may mean fibre-cement (asbestos) sheets; check images"
+glass,other,
+asphalt,other,
+solar_panels,other,
+asphalt_shingles,other,
+brck,other,
+container,other,shipping container; 1 roof
+tar_paper,other,
+plastic,sheeting,
+nylon_paper,sheeting,
+canvas,sheeting,
+fabric,sheeting,
+polythene,sheeting,
+grass,thatch,
+thatch,thatch,
+thatch grass,thatch,
+tiles,tiles,
+roof_tiles,tiles,
+tile,tiles,
+clay_tiles,tiles,
+composite_tiles,tiles,stone-coated steel tiles; look like clay tiles from above
+ceramic,tiles,
+no_roof,other,Nacala mater_id 5; decided 2026-12-08: no_roof merged into other
+metal sheet,metal,Kakuma spelling
