@@ -58,12 +58,12 @@ def plan(args, store, ts):
 
     roofs = gpd.read_parquet(store.roofs)
     flags_path = store.root / "results" / "audit_kakuma" / "flags.csv"
-    flagged = set()
-    if flags_path.exists():
-        f = pd.read_csv(flags_path)
-        flagged = set(f.loc[f["flag"].astype(str) == "True", "roof_id"])
-    else:
-        log.warning("no %s: Kakuma outlines are not filtered", flags_path)
+    if not flags_path.exists():
+        raise SystemExit(f"missing {flags_path}: the Kakuma outline filter (step 7, --summarise) is a decided rule. "
+                         "Run step 7 or copy its flags.csv there.")
+    f = pd.read_csv(flags_path)
+    flagged = set(f.loc[f["flag"].astype(str) == "True", "roof_id"])
+    log.info("Kakuma outline filter: %d of %d outlines flagged", len(flagged), len(f))
     df = assign_groups(roofs, flagged, read_audits(store.root))
     df = cap_class(df, "metal", args.metal_cap, args.seed)
     df = split_blocks(df, args.test_share, args.val_share, seed=args.seed)
@@ -88,7 +88,7 @@ def plan(args, store, ts):
     total = int(chips["chips"].sum())
     counts.to_csv(ts / "plan_counts.csv")
     lines = ["# Training set plan", "",
-             f"Metal capped at {args.metal_cap} per source; base and HOT split by z16 block "
+             f"Metal capped at {args.metal_cap} per source; base and HOT split by z17 block (about 300 m) "
              f"(test {args.test_share:.0%}, val {args.val_share:.0%}); zooms {', '.join(map(str, args.zooms))}.", "",
              "## Roofs per group, split and class", "", counts.to_markdown(), "",
              "## Roofs per group and source", "", by_source.to_markdown(), "",
