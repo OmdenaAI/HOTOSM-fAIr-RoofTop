@@ -156,7 +156,10 @@ def make_sample(
     Without `rng` this is exactly the serving input of the roof's crop window; with `rng` it is augmented.
     """
     if rng is not None:
-        raise NotImplementedError("augmentation comes with fair_rooftop.augment")
+        from fair_rooftop.augment import augment_crop
+
+        image, weights = augment_crop(cache, i, zoom, rng)
+        return image, weights, int(cache.labels[i])
     rgb, mask = cache.crop(i, zoom)
     return to_input(rgb), roof_weights(mask), int(cache.labels[i])
 
