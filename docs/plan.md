@@ -105,7 +105,7 @@ The scores use different classes, pixel sizes and metrics: read them for trends.
 - **Crop:** the same window as the training set: a square around the roof, 1.6× its longest side and at least 24 m, cut from the chips and resized to 224 px. The roof sits in the centre with its surroundings visible.
 - **Mask:** the roof polygon is drawn on the same window and reduced to the 16 × 16 grid of image patches. The model returns a score per patch; the scores under the roof are averaged with the image token's score. fAIr's 3-band input rule holds: the mask is applied after the model, in plain numpy.
 - **Zoom:** each training roof has a z19 and a z20 crop of the same ground area; each epoch uses one of them at random. Every test is scored at both zooms. A fAIr request has one zoom: z20 recommended, z19 the minimum.
-- **Missing imagery:** a roof with imagery over less than 90 % of its footprint is left out of the output (HOT: no "no data" class).
+- **Missing imagery:** a roof with imagery over less than 90 % of its footprint is dropped from the output, the same way low-confidence buildings are. There is no "no data" class.
 
 ### Output
 
