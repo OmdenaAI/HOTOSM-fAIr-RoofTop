@@ -108,6 +108,13 @@ class RoofCache:
         self._pixels = np.memmap(self.root / "pixels.u8", dtype=np.uint8, mode="r")
         self._masks = np.memmap(self.root / "masks.u8", dtype=np.uint8, mode="r")
 
+    def __getstate__(self):
+        """Pickle without the memory maps (DataLoader workers reopen them instead of copying the data)."""
+        return {"root": self.root, "index": self._index, "roofs": self.roofs}
+
+    def __setstate__(self, state):
+        self.__init__(state["root"], state["index"], state["roofs"])
+
     @classmethod
     def open(cls, root: Path) -> "RoofCache":
         root = Path(root)
