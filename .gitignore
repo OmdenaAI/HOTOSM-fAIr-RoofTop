@@ -4,3 +4,10 @@ __pycache__/
 out/
 cache/
 .ipynb_checkpoints/
+.venv-*/
+.pytest_cache/
+.ruff_cache/
+# model weights, exports and run outputs never go into Git
+*.pt
+*.onnx
+runs/

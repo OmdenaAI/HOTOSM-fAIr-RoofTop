@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fair-rooftop"
+version = "0.1.0"
+description = "Roof-material classification of building footprints for HOT fAIr: crop pipeline, training, evaluation and ONNX export."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+# Serving core only. Nothing here may pull in torch or timm.
+dependencies = [
+    "numpy>=1.26",
+    "Pillow>=10.0",
+    "pyproj>=3.6",
+    "rasterio>=1.3",
+]
+
+[project.optional-dependencies]
+# torchvision is a timm dependency; pinned to the release that matches torch.
+train = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "timm==1.0.32",
+    "onnx>=1.17",
+]
+test = [
+    "onnxruntime>=1.18",
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fair_rooftop"]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-m 'not integration'"
+markers = ["integration: needs downloaded weights (opt-in: pytest -m integration)"]
+tmp_path_retention_policy = "failed"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["datasets_study", "notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
