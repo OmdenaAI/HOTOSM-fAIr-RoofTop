@@ -3,14 +3,16 @@
 Three stages, run in order (each is safe to re-run):
 
   --stage plan    Apply the class mapping and the decided rules to the step-1 roof index, cap metal,
-                  split base and HOT by z16 block. Writes training_set/roofs_final.parquet,
+                  split base and HOT by z17 block. Writes training_set/roofs_final.parquet,
                   plan.md (counts per group, split and class; drop reasons; chip count and size).
   --stage export  Write the imagery chips: every 256 px XYZ tile at each zoom that a roof's crop
                   window touches, as <group>/<split>/oam/OAM-{x}-{y}-{z}.tif (EPSG:3857 GeoTIFF,
-                  JPEG q90, internal nodata mask). Work is done block by block; finished blocks are
-                  skipped on re-run.
+                  JPEG q90, internal nodata mask). Work is done block by block; a block is skipped on
+                  re-run only if its stats file exists and every one of its chips is on disk (tiles
+                  with no imagery are listed in parts/.../<block>.empty.json).
   --stage finish  Drop roofs whose imagery covers < --min-cover of the roof at any zoom, write
                   <group>/<split>/osm/labels.geojson, summary.md and one contact sheet per class.
+                  Stops if any chip a roof needs is missing from disk (re-run export to repair).
 
 Inputs under --out (the study root on Drive): index/roofs.parquet (step 1),
 results/audit_kakuma/flags.csv (step 7), results/audit_*/keep.csv (step 8).
@@ -179,34 +181,45 @@ def export(args, store, ts):
             per_block[block][key] = members[key]
         units += [(group, split, block, owned) for block, owned in per_block.items()]
 
-    def part_path(group, split, block):
-        return ts / "parts" / group / split / (re.sub(r"\W", "_", block) + ".parquet")
+    on_disk = {gs: chips_on_disk(ts, *gs) for gs in {u[:2] for u in units}}
 
-    todo = [u for u in units if not part_path(*u[:3]).exists()]
-    log.info("%d blocks, %d left to export", len(units), len(todo))
+    def done(unit):
+        group, split, block, owned = unit
+        if not part_path(ts, group, split, block).exists():
+            return False
+        empty = read_empty(ts, group, split, block)  # None for blocks from runs before .empty.json existed
+        return all(chip_name(*key) in on_disk[(group, split)] or (empty is not None and key in empty)
+                   for key in owned)
+
+    todo = [u for u in units if not done(u)]
+    repair = sum(part_path(ts, *u[:3]).exists() for u in todo)
+    log.info("%d blocks, %d left to export (%d of them had chips missing from disk)", len(units), len(todo), repair)
     merc = {}
 
     def run(unit):
         group, split, block, owned = unit
         oam = store._dir("training_set", group, split, "oam")
-        rows = []
+        rows, empty = [], []
         for (z, x, y), idx in owned.items():
             refs = list(dict.fromkeys(r for i in idx for r in Imagery.refs(roofs.loc[i])))
-            path = oam / f"OAM-{x}-{y}-{z}.tif"
+            path = oam / chip_name(z, x, y)
             if path.exists():  # written by an earlier, interrupted run
                 valid = read_valid(path)
             else:
                 rgb, valid = imagery.tile(refs, x, y, z)
                 if valid.any():
                     write_chip(path, rgb, valid, x, y, z)
+                else:
+                    empty.append([z, x, y])
             for i in idx:
                 if i not in merc:
                     merc[i] = to_mercator(roofs.geometry.loc[i])
                 m = roof_mask(merc[i], x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, z)
                 if m.any():
                     rows.append((roofs.at[i, "roof_id"], z, int(m.sum()), int((m & valid).sum())))
-        out = part_path(group, split, block)
+        out = part_path(ts, group, split, block)
         out.parent.mkdir(parents=True, exist_ok=True)
+        out.with_suffix(".empty.json").write_text(json.dumps(empty))
         pd.DataFrame(rows, columns=["roof_id", "zoom", "roof_px", "valid_px"]).to_parquet(out)
         return len(owned)
 
@@ -222,6 +235,39 @@ def export(args, store, ts):
     log.info("export done, %d blocks failed (re-run to retry)", errors)
 
 
+def chip_name(z, x, y):
+    return f"OAM-{x}-{y}-{z}.tif"
+
+
+def chips_on_disk(ts, group, split):
+    oam = ts / group / split / "oam"
+    return set(os.listdir(oam)) if oam.exists() else set()
+
+
+def part_path(ts, group, split, block):
+    return ts / "parts" / group / split / (re.sub(r"\W", "_", block) + ".parquet")
+
+
+def read_empty(ts, group, split, block):
+    """Tiles of a block that had no imagery, as a set of (z, x, y); None if the block has no record."""
+    path = part_path(ts, group, split, block).with_suffix(".empty.json")
+    return {tuple(k) for k in json.loads(path.read_text())} if path.exists() else None
+
+
+def missing_chips(roofs, ts, zooms):
+    """Per roof, the number of its tiles whose chip is neither on disk nor recorded as having no imagery."""
+    missing = pd.Series(0, index=roofs.index)
+    for (group, split), part in roofs.groupby(["group", "split"]):
+        on_disk = chips_on_disk(ts, group, split)
+        empty = set()
+        for path in (ts / "parts" / group / split).glob("*.empty.json"):
+            empty |= {tuple(k) for k in json.loads(path.read_text())}
+        for i, row in part.iterrows():
+            missing[i] = sum(chip_name(z, x, y) not in on_disk and (z, x, y) not in empty
+                             for z in zooms for x, y in json.loads(row[f"tiles_z{z}"]))
+    return missing
+
+
 # ---------------------------------------------------------------- finish
 def finish(args, store, ts):
     import geopandas as gpd
@@ -230,6 +276,11 @@ def finish(args, store, ts):
     parts = glob.glob(str(ts / "parts" / "*" / "*" / "*.parquet"))
     if not parts:
         raise SystemExit("no exported blocks: run --stage export first")
+    missing = missing_chips(roofs, ts, args.zooms)
+    if missing.any():
+        hit = roofs[missing > 0].groupby(["group", "split"]).size()
+        raise SystemExit(f"{int(missing.sum()):,} chips are missing from disk, needed by {int((missing > 0).sum()):,} "
+                         f"roofs:\n{hit.to_string()}\nRe-run --stage export: it re-renders blocks with missing chips.")
     px = pd.concat([pd.read_parquet(p) for p in parts]).groupby(["roof_id", "zoom"])[["roof_px", "valid_px"]].sum()
     cover = (px["valid_px"] / px["roof_px"]).unstack("zoom")
     cover.columns = [f"cover_z{z}" for z in cover.columns]
@@ -280,15 +331,15 @@ def contact_sheets(done, ts, args, per_class=24, cell=200):
             px0, py0, size = crop_window(geom, row["lat"], z, args.min_side, args.scale)
             rgb = np.zeros((size, size, 3), np.uint8)
             for x, y in json.loads(row[f"tiles_z{z}"]):
-                path = ts / row["group"] / row["split"] / "oam" / f"OAM-{x}-{y}-{z}.tif"
-                if not path.exists():
+                path = ts / row["group"] / row["split"] / "oam" / chip_name(z, x, y)
+                if not path.exists():  # a tile with no imagery (finish has checked the rest are on disk)
                     continue
                 with rasterio.open(path) as src:
                     tile = src.read().transpose(1, 2, 0)
                 gx, gy = x * TILE_SIZE - px0, y * TILE_SIZE - py0
                 sx0, sy0, sx1, sy1 = max(gx, 0), max(gy, 0), min(gx + TILE_SIZE, size), min(gy + TILE_SIZE, size)
                 rgb[sy0:sy1, sx0:sx1] = tile[sy0 - gy:sy1 - gy, sx0 - gx:sx1 - gx]
-            crops.append((f"{row['dataset']}", rgb, roof_mask(geom, px0, py0, size, z)))
+            crops.append((row["roof_id"], rgb, roof_mask(geom, px0, py0, size, z)))
         if crops:
             d = sheets / cls
             d.mkdir(exist_ok=True)
