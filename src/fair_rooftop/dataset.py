@@ -159,3 +159,20 @@ def make_sample(
         raise NotImplementedError("augmentation comes with fair_rooftop.augment")
     rgb, mask = cache.crop(i, zoom)
     return to_input(rgb), roof_weights(mask), int(cache.labels[i])
+
+
+def plan_epoch(
+    labels: np.ndarray, n: int, seed: int, epoch: int, zooms: tuple[int, ...] = ZOOMS, power: float = 0.5
+) -> np.ndarray:
+    """(n, 2) int64 rows of (roof index, zoom) for one epoch.
+
+    Roofs are drawn with replacement, weighted by count(class) ** -power (small classes are seen more);
+    the zoom is drawn uniformly. A pure function of its arguments: resuming an epoch replays the same plan.
+    """
+    rng = np.random.default_rng([seed, epoch])
+    labels = np.asarray(labels)
+    _, inverse, counts = np.unique(labels, return_inverse=True, return_counts=True)
+    weight = counts[inverse].astype(np.float64) ** -power
+    roofs = rng.choice(len(labels), size=n, replace=True, p=weight / weight.sum())
+    zoom = rng.choice(np.asarray(zooms, dtype=np.int64), size=n)
+    return np.stack([roofs.astype(np.int64), zoom], axis=1)
