@@ -33,4 +33,4 @@ umap = ["umap-learn>=0.5.5"]
 packages = ["roofstudy"]
 
 [tool.setuptools.package-data]
-roofstudy = ["open_cities_keys.txt"]
+roofstudy = ["open_cities_keys.txt", "class_map.csv"]

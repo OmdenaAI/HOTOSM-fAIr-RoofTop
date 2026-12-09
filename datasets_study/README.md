@@ -65,6 +65,8 @@ python scripts/05_analyze.py --out ./out --zoom 19
 python scripts/06_contact_sheets.py --out ./out --zoom 19
 python scripts/07_audit_outlines.py --out ./out --cache ./cache --dataset kakuma   # then label, then --summarise
 python scripts/08_audit_class.py --out ./out --cache ./cache --dataset oc_dar --cls tiles   # then label, then --summarise
+python scripts/09_build_training_set.py --out ./out --stage plan      # then --stage export, then --stage finish
+python -m pytest tests                                                  # class mapping and split rules
 ```
 
 ## Outline audit (`07_audit_outlines.py`)
@@ -90,6 +92,45 @@ embeddings (cross-validated by z16 block), cuts it where the kept roofs reach `-
 (default 90% really `--cls`), and writes `keep.csv` with a probability and a keep flag per roof.
 Judged roofs keep the reviewer's verdict.
 
+## Training set (`09_build_training_set.py`)
+
+Builds the training set in fAIr's dataset layout (RGB GeoTIFF chips `OAM-{x}-{y}-{z}.tif` in `oam/`,
+building outlines with their class in `osm/labels.geojson`) for per-building classification. The
+rules are the decisions in `data/class_mapping.md` (2026-12-08), implemented in `roofstudy/trainset.py`:
+
+- **Classes:** metal, concrete, tiles, thatch, sheeting, other, mapped from raw tags by
+  `roofstudy/class_map.csv` (`taxonomy.final_class`). Unknown and mixed-class tags are left out.
+- **Groups:** `base` = Nacala, Kakuma (step-7 flagged outlines dropped), Kampala, Monrovia, and the
+  step-8 filter-kept roofs of five Dar scenes (63c3f9, 385a0e, 24a7d8, f883a0, 0a4c40; their other
+  roofs are not used). `hot` = HOT's guru set, kept apart for the fine-tuning experiment.
+  `test_dar` (the other Dar scenes), `test_acc` and `test_ptn` are test-only.
+- **Splits:** `base` and `hot` are split per source by z17 block (about 300 m) into train / val / test
+  (75 / 10 / 15 % of every class; blocks are assigned largest first to the split that brings the
+  class shares closest to target), so neighbouring buildings never sit on both sides.
+- **Metal** is capped at 3,000 roofs per source and group (`--metal-cap`).
+- **Chips:** every 256 px tile at z19 and z20 that a roof's crop window (1.6 x the roof, at least
+  24 m) touches. Roofs whose imagery covers less than 90% of the roof at any zoom are dropped at the
+  finish stage. `labels.geojson` keeps `clean` (the step-8 verdict, where a roof was audited), so test
+  scores for Dar tiles and concrete can use only the clean roofs.
+
+Run `--stage plan` first and read `training_set/plan.md` (roofs and chips per group and split, Drive
+size), then `--stage export` (long; resumes by block and re-renders any chip missing from Drive; `--redo nacala` deletes and re-renders every block with a roof from that dataset), then `--stage finish`.
+
+## Sample dataset (`10_build_sample.py`)
+
+fAIr ships one small sample per model (`models/<model>/sample/`): chips filling a rectangle of tiles at
+one zoom, packed as one COG (`image.tif`), labels as `labels.parquet`, and a dataset STAC item. fAIr's
+CI needs at least 25 chips and at most 5 MB. The sample is cut from HOT's guru roof-type set: a 5 x 6
+block of z19 tiles in Stellenbosch with all five classes HOT has (no thatch), 1,174 buildings. HOT's
+labels are cut at tile edges, so each OSM building's pieces are merged back into one polygon.
+
+```bash
+PYTHONPATH=<fAIr-models checkout> python scripts/10_build_sample.py --hot <fAIr-guru-td-roof-type> --out ../sample --pack
+```
+
+The packed result is in `sample/` at the repo root. It passes fAIr's checks: `validate_item`, the STAC
+schemas, 30 chips, 1.1 MB, and every label maps to a model class with `adapt_features`.
+
 ## Output layout
 
 ```text
@@ -101,6 +142,8 @@ Judged roofs keep the reviewer's verdict.
   results/z19, z20      summary.md, <feature set>/*.png|csv, ks_*.csv, contact_sheets/
   results/audit_kakuma  scores.csv, review_NN.jpg, review_ids.csv, review_labels.csv, summary.md
   results/audit_oc_dar_tiles  embeddings.npz, review_NN.jpg, review_ids.csv, review_labels.csv, summary.md, keep.csv
+  training_set/         roofs_final.parquet, plan.md, summary.md, contact_sheets/<class>/, parts/ (export progress)
+  training_set/<group>/<split>/oam/OAM-{x}-{y}-{z}.tif, .../osm/labels.geojson
 ```
 
 ## Licences

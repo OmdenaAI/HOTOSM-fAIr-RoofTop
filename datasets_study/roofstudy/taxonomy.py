@@ -38,3 +38,45 @@ def normalise(raw):
     if value in ("", "none", "null", "nan", "yes"):
         return None
     return SYNONYMS.get(value, "other")
+
+
+# ---------------------------------------------------------------- final classes (training set)
+# Decided with HOT on 2026-12-08: six classes. The raw-value table is class_map.csv (a copy of
+# data/class_mapping.csv); values not in it are ignored rather than guessed.
+FINAL_CLASSES = ["metal", "concrete", "tiles", "thatch", "sheeting", "other"]
+IGNORE = "ignore"
+
+
+def _load_final_map():
+    import csv
+    from importlib import resources
+
+    with resources.files(__package__).joinpath("class_map.csv").open() as f:
+        table = {row["raw_value"].strip().lower(): row["final_class"] for row in csv.DictReader(f)}
+    bad = set(table.values()) - set(FINAL_CLASSES) - {IGNORE}
+    if bad:
+        raise ValueError(f"class_map.csv has unknown classes: {sorted(bad)}")
+    return table
+
+
+FINAL_MAP = _load_final_map()
+
+
+def final_class(raw):
+    """Final class for a raw roof tag, or None when the roof is left out of the training set.
+
+    Rules (data/class_mapping.md): values are lower-cased and trimmed; a value in the table maps as
+    the table says ("ignore" -> None); a multi-value tag ("a;b") maps only if every part maps to the
+    same class; anything else is unknown and left out.
+    """
+    if raw is None:
+        return None
+    value = str(raw).strip().lower()
+    if value in FINAL_MAP:
+        cls = FINAL_MAP[value]
+        return None if cls == IGNORE else cls
+    if ";" in value:
+        parts = {final_class(p) for p in value.split(";") if p.strip()}
+        if len(parts) == 1 and None not in parts:
+            return parts.pop()
+    return None
