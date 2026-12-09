@@ -92,6 +92,9 @@ def render_raster(path, px0, py0, size, zoom):
         valid = vrt.dataset_mask() > 0
         if src.count >= 4:
             valid &= vrt.read(4) > 0
+    # Rasters with no nodata or mask (Nacala) report every pixel valid, even outside the image, where
+    # the warp fills 0: treat pure black as missing, as render_tms does.
+    valid &= bands.max(axis=0) > 0
     rgb = np.ascontiguousarray(bands.transpose(1, 2, 0)).astype(np.uint8)
     rgb[~valid] = 0
     buf = io.BytesIO()

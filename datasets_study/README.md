@@ -113,7 +113,7 @@ rules are the decisions in `data/class_mapping.md` (2026-12-08), implemented in 
   scores for Dar tiles and concrete can use only the clean roofs.
 
 Run `--stage plan` first and read `training_set/plan.md` (roofs and chips per group and split, Drive
-size), then `--stage export` (long; resumes by block and re-renders any chip missing from Drive), then `--stage finish`.
+size), then `--stage export` (long; resumes by block and re-renders any chip missing from Drive; `--redo nacala` deletes and re-renders every block with a roof from that dataset), then `--stage finish`.
 
 ## Output layout
 

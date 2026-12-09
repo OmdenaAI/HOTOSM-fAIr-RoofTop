@@ -181,6 +181,14 @@ def export(args, store, ts):
             per_block[block][key] = members[key]
         units += [(group, split, block, owned) for block, owned in per_block.items()]
 
+    if args.redo:  # delete the chips and stats of every block with a roof from these datasets
+        redo = [u for u in units if roofs.loc[[i for idx in u[3].values() for i in idx], "dataset"].isin(args.redo).any()]
+        for group, split, block, owned in tqdm(redo, desc="deleting blocks to redo"):
+            for key in owned:
+                (ts / group / split / "oam" / chip_name(*key)).unlink(missing_ok=True)
+            for path in (part_path(ts, group, split, block), part_path(ts, group, split, block).with_suffix(".empty.json")):
+                path.unlink(missing_ok=True)
+        log.info("redo %s: deleted %d blocks", ",".join(args.redo), len(redo))
     on_disk = {gs: chips_on_disk(ts, *gs) for gs in {u[:2] for u in units}}
 
     def done(unit):
@@ -360,8 +368,10 @@ def main():
     ap.add_argument("--min-cover", type=float, default=0.9, help="share of the roof that must have imagery")
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--redo", default="", help="export: comma-separated datasets whose blocks are deleted and re-rendered")
     args = ap.parse_args()
     args.zooms = [int(z) for z in args.zooms.split(",")]
+    args.redo = [d for d in args.redo.split(",") if d]
     setup_logging()
 
     store = Store(args.out)
