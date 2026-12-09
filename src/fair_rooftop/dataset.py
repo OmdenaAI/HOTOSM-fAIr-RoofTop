@@ -17,6 +17,7 @@ from typing import NamedTuple
 import numpy as np
 
 from fair_rooftop.params import ZOOMS
+from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.window import Window
 
 CONTEXT = 1.25  # context window = crop window with min side and scale times this
@@ -145,3 +146,16 @@ class RoofCache:
         y0, x0 = win.py0 - ctx.py0, win.px0 - ctx.px0
         sl = (slice(y0, y0 + win.size), slice(x0, x0 + win.size))
         return np.array(pix[sl]), np.array(msk[sl]).astype(bool)
+
+
+def make_sample(
+    cache: RoofCache, i: int, zoom: int, rng: np.random.Generator | None = None
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """(image (3, 224, 224) float32, roof weights (16, 16) float32, label) for roof `i` at `zoom`.
+
+    Without `rng` this is exactly the serving input of the roof's crop window; with `rng` it is augmented.
+    """
+    if rng is not None:
+        raise NotImplementedError("augmentation comes with fair_rooftop.augment")
+    rgb, mask = cache.crop(i, zoom)
+    return to_input(rgb), roof_weights(mask), int(cache.labels[i])
