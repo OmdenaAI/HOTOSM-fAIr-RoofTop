@@ -1,10 +1,10 @@
 # RoofTop Base Model — fAIr Model Plan
 
-v1 · Dec 9, 2026 · @Omar · Status: agreed with HOT
+v2 · Dec 9, 2026 · @Omar · Status: v1 sections agreed with HOT; the Model section is proposed
 
 ## Summary
 
-RoofTop classifies the **roof material of each existing building footprint** into six classes: metal, concrete, tiles, thatch, sheeting, other. fAIr gives the model building polygons and imagery; the model returns the same polygons with a material attribute. The training data mixes four open sources with HOT's own guru set: a base model is trained without HOT, then fine-tuned on HOT, and both are tested on cities they never saw. The weights will be **CC-BY-SA-4.0** (Nacala imagery). The model choice is the next step and is not part of this document.
+RoofTop classifies the **roof material of each existing building footprint** into six classes: metal, concrete, tiles, thatch, sheeting, other. fAIr gives the model building polygons and imagery; the model returns the same polygons with a material attribute. The training data mixes four open sources with HOT's own guru set: a base model is trained without HOT, then fine-tuned on HOT, and both are tested on cities they never saw. The weights will be **CC-BY-SA-4.0** (Nacala imagery). The proposed model is a **DINOv2 ViT-S/14** (Apache-2.0) fine-tuned on each roof's crop, with the roof mask used to pool the image features (see Model).
 
 ## HOT notes and decisions
 
@@ -73,9 +73,55 @@ About 36,000 chips (~0.9 GB). Final counts follow the last export run.
 - Dar tiles and concrete are also scored on their filter-checked roofs only. Port-au-Prince is metal only, so only metal recall is reported there.
 - If fine-tuning makes thatch worse, replay base data during fine-tuning.
 
+## Model (proposed)
+
+**Choice: DINOv2 ViT-S/14 with registers** (timm `vit_small_patch14_reg4_dinov2`, Apache-2.0, 22 M parameters), fully fine-tuned. A linear head reads the image token and the image features under the roof mask. The engineering design is in `docs/superpowers/specs/2026-12-09-rooftop-model-design.md`.
+
+### Candidates
+
+| | Backbone | Licence of weights | Size, CPU cost at 224 px | Decision |
+|---|---|---|---|---|
+| **A** | **DINOv2 ViT-S/14 reg** | Apache-2.0 | 22 M, ~6 GFLOPs [P] | **Chosen** |
+| B | DINOv2 ViT-B/14 | Apache-2.0 | 86 M, ~23 GFLOPs, ~350 MB ONNX [P] | ~4× the CPU cost of A for a gain no paper shows on this task |
+| C | ConvNeXt-Tiny v1 | MIT code, ImageNet-1k weights | 28 M, ~4.5 GFLOPs [P] | Strong at 30–50 cm in one study; needs HOT to accept ImageNet-trained weights |
+| D | EfficientNet-B0 / ResNet-50 | BSD-3 code, ImageNet weights | 5–25 M | Cheap baseline only |
+| — | DINOv3, ConvNeXt V2, SegFormer, YOLO | DINOv3 Licence, CC-BY-NC, NVIDIA NC, AGPL | — | Excluded by licence |
+| — | SatlasPretrain, Clay, RemoteCLIP | ODC-BY (to ask), ViT-L size, CC-BY-NC data | — | Not used: frozen remote-sensing models scored below fine-tuned general ones |
+
+### Evidence
+
+| Source | Setting | Result |
+|---|---|---|
+| Our dataset study (frozen DINOv2-base, roof-masked pooling, 8 classes) | z20 / z19, 6,399 roofs, area-grouped CV | macro-F1 0.66 / 0.63; handcrafted features 0.53 / 0.50 |
+| [Building inspection, 2026](https://arxiv.org/html/2605.26381) | DINOv2-S, 7 roof materials, aerial/satellite | mAP: frozen 0.548, **fine-tuned 0.729**; ResNet-50 0.721; 518 px input +1.9 over 224 px |
+| [Nacala-Roof-Material, 2024](https://arxiv.org/html/2406.04949) | Frozen DINOv2-base + roof-masked pooling, drone | CV F1 0.770 |
+| [Saint Vincent and the Grenadines, 2025](https://arxiv.org/html/2509.18182v1) | 32–54 cm, 4 classes | macro-F1: ConvNeXt-S 0.822, ViT-B 0.818; frozen remote-sensing models 0.60–0.70 |
+| [Tingzon et al., 2023](https://arxiv.org/html/2312.10306) | Caribbean aerial, CNNs | F1 88–92 % in-domain, **64 % on an unseen island** |
+
+The scores use different classes, pixel sizes and metrics: read them for trends. Fine-tuning beats a frozen backbone by a wide margin, a small DINOv2 matches a ResNet-50, and every study loses a lot on unseen regions.
+
+### Input design
+
+- **Crop:** the same window as the training set: a square around the roof, 1.6× its longest side and at least 24 m, cut from the chips and resized to 224 px. The roof sits in the centre with its surroundings visible.
+- **Mask:** the roof polygon is drawn on the same window and reduced to the 16 × 16 grid of image patches. The model returns a score per patch; the scores under the roof are averaged with the image token's score. fAIr's 3-band input rule holds: the mask is applied after the model, in plain numpy.
+- **Zoom:** each training roof has a z19 and a z20 crop of the same ground area; each epoch uses one of them at random. Every test is scored at both zooms. A fAIr request has one zoom: z20 recommended, z19 the minimum.
+- **Missing imagery:** a roof with imagery over less than 90 % of its footprint gets class "no data" and no confidence.
+
+### Output
+
+Each input polygon comes back with `roof_material` (one of the six classes, or no data), `confidence` (0–1) and `osm_id` when the input has it. Polygons come from a GeoJSON the user gives, or from OSM buildings in the area, as in fAIr's building-damage model.
+
+### Training
+
+1. **Base:** this is the checkpoint fAIr ships; mappers fine-tune from it. Trained on base train, stopped on base val (mean macro-F1 of z19 and z20). Classes are sampled toward balance because concrete, tiles and sheeting are small.
+2. **Fine-tune:** from the base weights, on HOT train, stopped on HOT val. If thatch F1 on base test falls, fine-tune again with base roofs mixed in (replay).
+3. **Ablations if time allows:** image token only (no mask), and 336 px input.
+
 ## Risks and open points
 
 - **Classes tied to one place:** thatch is Nacala and Kakuma, sheeting is almost all Kakuma, "other" is 90% Nacala. Scores on new regions may be lower; the unseen-city tests show it.
 - **Small classes:** about 660 concrete, 930 tiles and 740 sheeting roofs in base train.
 - **Label noise** in Open Cities tags (Dar, Accra): used only as filtered subsets or as hard tests.
-- **Next:** choose the model, build pre/post-processing, baseline run, STAC item, toy dataset for CI.
+- **For HOT:** fAIr's `classification` task type ("existing geometries with attributes") has no model yet; the building-damage model declares `semantic-segmentation`. Which should RoofTop declare? Is a "no data" class with null confidence acceptable?
+- **No paper tests DINOv2 on 15–30 cm African roofs:** the model's real score is unknown until the base run.
+- **Next:** confirm ONNX export and CPU time, build pre/post-processing, base run, fine-tune, STAC item, toy dataset for CI.
