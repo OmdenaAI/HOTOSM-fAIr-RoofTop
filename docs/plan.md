@@ -1,6 +1,6 @@
 # RoofTop Base Model — fAIr Model Plan
 
-Draft v1 · Dec 9, 2026 · @Omar · Status: for HOT sign-off
+v1 · Dec 9, 2026 · @Omar · Status: agreed with HOT
 
 ## Summary
 
