@@ -5,10 +5,17 @@ Geometries are GeoJSON-like dicts (Polygon or MultiPolygon); no shapely.
 """
 
 import math
+import re
+from collections.abc import Mapping
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
+import rasterio
 from pyproj import Transformer
+from rasterio.enums import MaskFlags
+from rasterio.features import rasterize
+from rasterio.transform import Affine
 
 from fair_rooftop.params import MIN_SIDE_M, SCALE
 
@@ -100,3 +107,79 @@ def tile_box(win: Window) -> tuple[int, int, int, int]:
     x0, y0 = win.px0 // TILE_SIZE, win.py0 // TILE_SIZE
     x1, y1 = (win.px0 + win.size - 1) // TILE_SIZE, (win.py0 + win.size - 1) // TILE_SIZE
     return x0 * TILE_SIZE, y0 * TILE_SIZE, (x1 + 1) * TILE_SIZE, (y1 + 1) * TILE_SIZE
+
+
+_CHIP_NAME = re.compile(r"OAM-(\d+)-(\d+)-(\d+)\.tif$")
+
+
+def chip_index(folder: Path) -> dict[tuple[int, int, int], Path]:
+    """{(z, x, y): path} for the OAM-{x}-{y}-{z}.tif chips in a folder."""
+    index = {}
+    for path in Path(folder).iterdir():
+        m = _CHIP_NAME.match(path.name)
+        if m:
+            x, y, z = (int(v) for v in m.groups())
+            index[(z, x, y)] = path
+    return index
+
+
+def _read_chip(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """RGB (256, 256, 3) uint8 and valid (256, 256) bool for one chip."""
+    with rasterio.open(path) as src:
+        rgb = src.read([1, 2, 3]).transpose(1, 2, 0)
+        if all(MaskFlags.all_valid in flags for flags in src.mask_flag_enums):
+            valid = rgb.any(-1)  # no mask in the file: pure black is missing imagery
+        else:
+            valid = src.dataset_mask() > 0
+    return rgb, valid
+
+
+def mosaic(win: Window, chips: Mapping[tuple[int, int, int], Path]) -> tuple[np.ndarray, np.ndarray]:
+    """Paste the chips under a window. Pixels outside every chip are invalid and black."""
+    rgb = np.zeros((win.size, win.size, 3), np.uint8)
+    valid = np.zeros((win.size, win.size), bool)
+    for x, y in window_tiles(win):
+        path = chips.get((win.zoom, x, y))
+        if path is None:
+            continue
+        chip_rgb, chip_valid = _read_chip(path)
+        gx0, gy0 = max(win.px0, x * TILE_SIZE), max(win.py0, y * TILE_SIZE)
+        gx1 = min(win.px0 + win.size, (x + 1) * TILE_SIZE)
+        gy1 = min(win.py0 + win.size, (y + 1) * TILE_SIZE)
+        dst = (slice(gy0 - win.py0, gy1 - win.py0), slice(gx0 - win.px0, gx1 - win.px0))
+        src = (
+            slice(gy0 - y * TILE_SIZE, gy1 - y * TILE_SIZE),
+            slice(gx0 - x * TILE_SIZE, gx1 - x * TILE_SIZE),
+        )
+        rgb[dst] = chip_rgb[src]
+        valid[dst] = chip_valid[src]
+    rgb[~valid] = 0
+    return rgb, valid
+
+
+def window_transform(win: Window) -> Affine:
+    res = resolution(win.zoom)
+    return Affine(res, 0, -ORIGIN + win.px0 * res, 0, -res, ORIGIN - win.py0 * res)
+
+
+def roof_mask(geom_merc: dict, win: Window) -> np.ndarray:
+    """The roof drawn on the window grid. A roof smaller than one pixel is drawn with all_touched."""
+
+    def draw(all_touched):
+        return rasterize(
+            [(geom_merc, 1)],
+            out_shape=(win.size, win.size),
+            transform=window_transform(win),
+            fill=0,
+            dtype="uint8",
+            all_touched=all_touched,
+        ).astype(bool)
+
+    mask = draw(False)
+    return mask if mask.any() else draw(True)
+
+
+def roof_cover(mask: np.ndarray, valid: np.ndarray) -> float:
+    """Share of the roof's pixels that have imagery."""
+    roof = int(mask.sum())
+    return float((mask & valid).sum()) / roof if roof else 0.0
