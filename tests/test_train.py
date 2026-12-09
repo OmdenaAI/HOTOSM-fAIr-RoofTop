@@ -134,3 +134,31 @@ def test_train_with_loader_workers(toy_cache, tmp_path):
     )
     assert result.epochs_run == 1
     assert len(read_metrics(out / "metrics.csv")) == 1
+
+
+def test_resume_drops_metrics_rows_after_last_checkpoint(toy_cache, tmp_path):
+    out = tmp_path / "run"
+    train(TrainConfig(**{**TINY, "epochs": 1}), toy_cache, toy_cache, out, device="cpu")
+    # Drive synced metrics.csv for an epoch whose last.pt never arrived
+    with open(out / "metrics.csv", "a") as f:
+        f.write("1,0.5,0.1,0.1,0.1,1e-5,3.0\n")
+    train(TrainConfig(**TINY), toy_cache, toy_cache, out, device="cpu")
+    assert [r["epoch"] for r in read_metrics(out / "metrics.csv")] == ["0", "1"]
+
+
+def test_resume_keeps_newer_best(toy_cache, tmp_path):
+    out = tmp_path / "run"
+    train(TrainConfig(**{**TINY, "epochs": 1}), toy_cache, toy_cache, out, device="cpu")
+    best = torch.load(out / "best.pt", weights_only=True)
+    best["score"] = 2.0  # a best.pt newer than last.pt's best_score; no real epoch can beat it
+    torch.save(best, out / "best.pt")
+    result = train(TrainConfig(**TINY), toy_cache, toy_cache, out, device="cpu")
+    assert torch.load(out / "best.pt", weights_only=True)["score"] == 2.0
+    assert result.best_score == 2.0
+
+
+def test_train_logs_each_epoch(toy_cache, tmp_path, caplog):
+    caplog.set_level("INFO", logger="fair_rooftop.train")
+    train(TrainConfig(**TINY), toy_cache, toy_cache, tmp_path / "run", device="cpu")
+    lines = [r.getMessage() for r in caplog.records if r.name == "fair_rooftop.train"]
+    assert sum("epoch" in m and "val" in m for m in lines) == 2

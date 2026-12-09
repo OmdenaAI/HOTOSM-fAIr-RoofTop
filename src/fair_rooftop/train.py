@@ -2,6 +2,7 @@
 
 import csv
 import dataclasses
+import logging
 import math
 import os
 import time
@@ -16,6 +17,8 @@ from torch.utils.data import DataLoader, Dataset
 from fair_rooftop.dataset import RoofCache, make_sample, plan_epoch
 from fair_rooftop.evaluate import macro_f1
 from fair_rooftop.model import BACKBONE, RoofClassifier, pool_logits_torch
+
+log = logging.getLogger(__name__)
 
 METRICS_FIELDS = ["epoch", "train_loss", "val_f1_z19", "val_f1_z20", "val_score", "lr_backbone", "seconds"]
 
@@ -135,6 +138,19 @@ def evaluate_cache(model, cache: RoofCache, zoom: int, batch_size: int, device, 
     return {"macro_f1": macro_f1(cache.labels, y_pred), "y_true": cache.labels, "y_pred": y_pred}
 
 
+def _truncate_metrics(path: Path, last_epoch: int) -> None:
+    """Keep only rows up to `last_epoch`: a row can outlive its last.pt (crash, or Drive syncing the small
+    CSV before the checkpoint)."""
+    if not path.exists():
+        return
+    with open(path, newline="") as f:
+        rows = [r for r in csv.DictReader(f) if int(r["epoch"]) <= last_epoch]
+    with open(path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=METRICS_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def _append_metrics(path: Path, row: dict) -> None:
     new = not path.exists()
     with open(path, "a", newline="") as f:
@@ -179,6 +195,12 @@ def train(
         scaler.load_state_dict(state["scaler"])
         start_epoch = state["epoch"] + 1
         best_score, best_epoch, bad_epochs = state["best_score"], state["best_epoch"], state["bad_epochs"]
+        best_path = out_dir / "best.pt"
+        if best_path.exists():  # best.pt is written before last.pt and may be newer
+            best = torch.load(best_path, map_location="cpu", weights_only=True)
+            if best["score"] > best_score:
+                best_score, best_epoch = best["score"], best["epoch"]
+        _truncate_metrics(out_dir / "metrics.csv", state["epoch"])
 
     epoch = start_epoch - 1
     for epoch in range(start_epoch, cfg.epochs):
@@ -227,6 +249,18 @@ def train(
             )
         else:
             bad_epochs += 1
+        _append_metrics(
+            out_dir / "metrics.csv",
+            {
+                "epoch": epoch,
+                "train_loss": float(np.mean(losses)) if losses else float("nan"),
+                "val_f1_z19": f19,
+                "val_f1_z20": f20,
+                "val_score": score,
+                "lr_backbone": optimizer.param_groups[top_group]["lr"],
+                "seconds": round(time.time() - t0, 1),
+            },
+        )
         save_checkpoint(
             {
                 "model": model.state_dict(),
@@ -240,16 +274,15 @@ def train(
             },
             last_path,
         )
-        _append_metrics(
-            out_dir / "metrics.csv",
-            {
-                "epoch": epoch,
-                "train_loss": float(np.mean(losses)) if losses else float("nan"),
-                "val_f1_z19": f19,
-                "val_f1_z20": f20,
-                "val_score": score,
-                "lr_backbone": optimizer.param_groups[top_group]["lr"],
-                "seconds": round(time.time() - t0, 1),
-            },
+        log.info(
+            "epoch %d: loss %.4f, val macro-F1 z19 %.4f z20 %.4f (score %.4f; best %.4f, epoch %d) %.0f s",
+            epoch,
+            float(np.mean(losses)) if losses else float("nan"),
+            f19,
+            f20,
+            score,
+            best_score,
+            best_epoch,
+            time.time() - t0,
         )
     return TrainResult(best_epoch=best_epoch, best_score=float(best_score), epochs_run=epoch + 1)

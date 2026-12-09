@@ -114,7 +114,7 @@ Each input polygon comes back with `roof_material` (one of the six classes, or n
 ### Training
 
 1. **Base:** this is the checkpoint fAIr ships; mappers fine-tune from it. Trained on base train, stopped on base val (mean macro-F1 of z19 and z20). Classes are sampled toward balance because concrete, tiles and sheeting are small.
-2. **Fine-tune:** from the base weights, on HOT train, stopped on HOT val. If thatch F1 on base test falls, fine-tune again with base roofs mixed in (replay).
+2. **Fine-tune:** from the base weights, on HOT train, stopped on HOT val. If thatch F1 on base **val** falls by more than 0.05, fine-tune again with base roofs mixed in (replay). The decision uses val so that base test stays an unbiased measure of forgetting.
 3. **Ablations if time allows:** image token only (no mask), and 336 px input.
 
 ## Risks and open points

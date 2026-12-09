@@ -45,7 +45,7 @@ def test_low_cover_roof_skipped(tmp_path):
     corner = TOY_ROOFS[2]
     x, y = window_tiles(roof_windows(corner)[20])[0]
     write_training_set(tmp_path / "ts", "base", "train", drop_chips={(20, x, y)})
-    summary = build_cache(tmp_path / "ts", tmp_path / "cache", "base", "train")
+    summary = build_cache(tmp_path / "ts", tmp_path / "cache", "base", "train", max_skipped=0.2)
     assert summary == {"written": len(TOY_ROOFS) - 1, "skipped_cover": 1}
     out = tmp_path / "cache" / "base" / "train"
     assert json.loads((out / "summary.json").read_text()) == summary
@@ -60,3 +60,12 @@ def test_labels_follow_classes_order(tmp_path):
     assert [r["roof_id"] for r in cache.roofs] == [r["roof_id"] for r in TOY_ROOFS]
     assert cache.labels.tolist() == [CLASSES.index(r["roof_material"]) for r in TOY_ROOFS]
     assert cache.roofs[0]["clean"] is None
+
+
+def test_many_low_cover_roofs_fail_loudly(tmp_path):
+    # a half-copied training set: most z20 chips missing -> most roofs lose cover
+    drop = {(20, x, y) for roof in TOY_ROOFS for x, y in window_tiles(roof_windows(roof)[20])[:1]}
+    write_training_set(tmp_path / "ts", "base", "train", drop_chips=drop)
+    with pytest.raises(ValueError, match="missing chips"):
+        build_cache(tmp_path / "ts", tmp_path / "cache", "base", "train")
+    assert not (tmp_path / "cache" / "base" / "train" / "summary.json").exists()

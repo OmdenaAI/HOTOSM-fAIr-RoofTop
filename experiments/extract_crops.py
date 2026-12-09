@@ -71,8 +71,14 @@ def _work(geom):
     return roof_items(geom)
 
 
-def build_cache(training_set: Path, cache_root: Path, group: str, split: str, workers: int = 1) -> dict:
-    """Write the cache of one group/split; returns and saves {"written": n, "skipped_cover": k}."""
+def build_cache(
+    training_set: Path, cache_root: Path, group: str, split: str, workers: int = 1, max_skipped: float = 0.01
+) -> dict:
+    """Write the cache of one group/split; returns and saves {"written": n, "skipped_cover": k}.
+
+    Step 9 exported only roofs with cover >= MIN_COVER, so a skipped roof means chips are missing (for
+    example a half-copied training set). More than `max_skipped` of the roofs skipped raises, and no
+    summary.json is written, so the split is rebuilt next time."""
     import geopandas as gpd
 
     src = Path(training_set) / group / split
@@ -93,6 +99,13 @@ def build_cache(training_set: Path, cache_root: Path, group: str, split: str, wo
         written, skipped = _write(writer, props, map(_work, geoms))
     writer.close()
     summary = {"written": written, "skipped_cover": skipped}
+    if skipped > max_skipped * len(props):
+        raise ValueError(
+            f"{group}/{split}: {skipped} of {len(props)} roofs lack imagery: missing chips in {src / 'oam'}? "
+            "Re-copy the training set and run again."
+        )
+    if skipped:
+        log.warning("%s/%s: %d roofs skipped for low cover (missing chips?)", group, split, skipped)
     (out / "summary.json").write_text(json.dumps(summary))
     log.info("%s/%s: %s", group, split, summary)
     return summary

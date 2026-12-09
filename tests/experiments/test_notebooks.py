@@ -26,3 +26,8 @@ def test_parameters_cell_defines_run_settings():
     first = ast.parse("".join(code_cells()[0]["source"]))
     names = {t.id for node in first.body if isinstance(node, ast.Assign) for t in node.targets}
     assert {"RUN_ID", "CONFIG", "REPO_SHA", "WORKERS", "TS"} <= names
+
+
+def test_staging_copies_to_a_temporary_folder_first():
+    staging = next("".join(c["source"]) for c in code_cells() if "copytree" in "".join(c["source"]))
+    assert ".partial" in staging and ".rename(" in staging
