@@ -52,7 +52,7 @@ The literature table and the licence exclusions are in `docs/plan.md`, section M
 
 ## 4. Model
 
-- **Backbone:** timm `vit_small_patch14_reg4_dinov2.lvd142m`, created with `img_size=224` (position embeddings interpolated once at creation) and `drop_path_rate=0.1`. Output: one CLS token, 4 register tokens and 16 × 16 patch tokens, 384 dims each [P: model name and token layout checked in the ONNX check, §8 step 1].
+- **Backbone:** timm `vit_small_patch14_reg4_dinov2.lvd142m`, created with `img_size=224` (position embeddings interpolated once at creation) and `drop_path_rate=0.1`. Output: one CLS token, 4 register tokens and 16 × 16 patch tokens, 384 dims each [V: ONNX check 2026-12-10, timm 1.0.32: `num_prefix_tokens == 5`, `forward_features` → `(N, 261, 384)`].
 - **Head:** two linear maps to 6 classes: `cls_head` on the CLS token (with bias) and `tok_head` on every patch token (no bias). Register tokens are not used.
 - **Pooled logits:** with `m` the roof-weight grid (16 × 16, see §5),
 
@@ -61,7 +61,7 @@ The literature table and the licence exclusions are in `docs/plan.md`, section M
   The head is linear, so this equals a linear head on `[CLS, mask-weighted mean of patch tokens]`, the design of our dataset study and of the Nacala paper.
 - **ONNX graph:** input `image` `[N, 3, 224, 224]`. Outputs `cls_logits` `[N, 6]` and `token_logits` `[N, 6, 16, 16]`. The mask never enters the graph; `postprocess` pools in numpy.
 - **Pooling formula:** one function, `pool_logits(cls_logits, token_logits, weights)`. It is written once for numpy arrays; the torch training forward uses the same formula, and a test checks that both agree.
-- **Export:** `torch.onnx.export` at opset 18, dynamic batch axis, then `onnx.checker.check_model`; returns bytes [P: the opset is confirmed in the ONNX check; Trees used 17].
+- **Export:** `torch.onnx.export` at opset 18, dynamic batch axis, then `onnx.checker.check_model`; returns bytes [V: ONNX check 2026-12-10 with torch 2.11.0, the legacy exporter (`dynamo=False`), onnx 1.23.2, onnxruntime 1.32.0: the checker passes, the file is 82.7 MB, and torch vs ONNX + numpy pooling differ by at most 1.0e-6 in probability with the same top class on 16 inputs].
 
 ## 5. Input pipeline (one implementation, training and serving)
 
@@ -132,7 +132,7 @@ Window sizes are roughly 160–400 px at z20 and 80–200 px at z19 [P: from the
 
 ## 8. Experiments in order
 
-1. **ONNX/CPU check** (throwaway, scratchpad, before any repo code):
+1. **ONNX/CPU check** (throwaway, scratchpad, before any repo code). **Done 2026-12-10 [V]:** export, checker and parity pass (see §4). CPU on 2 threads (Intel i5-10300H laptop): 86.5 ms per roof at batch 1, 96.1 ms per roof at batch 16.
    - Export A, run `onnx.checker`.
    - Check torch against ONNX + numpy pooling.
    - Time one crop and a batch of 16 on 2 threads.
@@ -166,7 +166,7 @@ While it trains (this sprint if time allows, otherwise next): `evaluate.py` and 
 
 **Confidence threshold.** Buildings below `confidence_threshold` are dropped, as the building-damage model does. The default is 0.0, so none are dropped [?: confirm with HOT].
 
-**CPU budget.** The target is under 50 ms per roof on 2 threads [?: measured in §8 step 1].
+**CPU budget.** The target was under 50 ms per roof on 2 threads. Measured: about 90 ms per roof on a laptop CPU [V], so 1,000 buildings take about 1.5 minutes per request. That is acceptable for a batch job, but it misses the target. If HOT needs faster, options for the fAIr pack ticket are dynamic int8 quantisation of the ONNX graph, or ORT graph optimisation [P].
 
 ## 11. Repo layout and rules (mirrors HOTOSM-fAIr-Trees)
 
