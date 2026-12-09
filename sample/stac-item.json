@@ -1,0 +1,125 @@
+{
+  "type": "Feature",
+  "stac_version": "1.1.0",
+  "stac_extensions": [
+    "https://stac-extensions.github.io/label/v1.0.1/schema.json",
+    "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+    "https://stac-extensions.github.io/version/v1.2.0/schema.json",
+    "https://hotosm.github.io/fAIr-models/schemas/v1.0.0/dataset/schema.json"
+  ],
+  "id": "roof-material-sample",
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+      [
+        [
+          18.846359252929688,
+          -33.918862151525985
+        ],
+        [
+          18.84979248046875,
+          -33.918862151525985
+        ],
+        [
+          18.84979248046875,
+          -33.915443294345735
+        ],
+        [
+          18.846359252929688,
+          -33.915443294345735
+        ],
+        [
+          18.846359252929688,
+          -33.918862151525985
+        ]
+      ]
+    ]
+  },
+  "bbox": [
+    18.846359252929688,
+    -33.918862151525985,
+    18.84979248046875,
+    -33.915443294345735
+  ],
+  "properties": {
+    "title": "roof-material-sample",
+    "description": "Sample for the roof material classifier: 5 x 6 zoom-19 tiles of Stellenbosch, South Africa, from HOT's guru roof-type training data.",
+    "label:type": "vector",
+    "label:tasks": [
+      "classification"
+    ],
+    "label:classes": [
+      {
+        "name": "roof_material",
+        "classes": [
+          "metal",
+          "concrete",
+          "tiles",
+          "thatch",
+          "sheeting",
+          "other"
+        ]
+      }
+    ],
+    "label:properties": [
+      "roof_material"
+    ],
+    "label:description": "OSM building footprints; `roof_material` is the OSM roof:material tag mapped to six classes (datasets_study/roofstudy/class_map.csv). Counts: metal 1121, tiles 33, sheeting 9, concrete 8, other 3.",
+    "keywords": [
+      "building",
+      "roof",
+      "classification",
+      "polygon"
+    ],
+    "fair:user_id": "anonymous",
+    "fair:chip_count": 30,
+    "fair:geometry_type": "polygon",
+    "fair:source_imagery": "https://tiles.openaerialmap.org/69398bde91e1cc75b4a054f5/0/69398bde91e1cc75b4a054f6/{z}/{x}/{y}",
+    "version": "1",
+    "deprecated": false,
+    "license": "ODbL-1.0",
+    "providers": [
+      {
+        "name": "Humanitarian OpenStreetMap Team",
+        "roles": [
+          "producer",
+          "licensor"
+        ],
+        "url": "https://www.hotosm.org"
+      }
+    ],
+    "created": "2026-12-09T12:36:02.282774+00:00",
+    "updated": "2026-12-09T12:36:02.282774+00:00",
+    "datetime": "2026-12-09T12:36:02.282774Z"
+  },
+  "links": [
+    {
+      "rel": "source",
+      "href": "https://tiles.openaerialmap.org/69398bde91e1cc75b4a054f5/0/69398bde91e1cc75b4a054f6/{z}/{x}/{y}",
+      "title": "Imagery for input image"
+    },
+    {
+      "rel": "license",
+      "href": "https://opendatacommons.org/licenses/odbl/1-0/",
+      "title": "Labels: ODbL-1.0 (OpenStreetMap); imagery: CC-BY-4.0 (OpenAerialMap)"
+    }
+  ],
+  "assets": {
+    "chips": {
+      "href": "image.tif",
+      "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+      "title": "Chips",
+      "roles": [
+        "data"
+      ]
+    },
+    "labels": {
+      "href": "labels.parquet",
+      "type": "application/vnd.apache.parquet",
+      "title": "Training labels",
+      "roles": [
+        "labels"
+      ]
+    }
+  }
+}
