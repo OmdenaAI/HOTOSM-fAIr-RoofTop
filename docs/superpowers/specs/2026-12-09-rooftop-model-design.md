@@ -165,7 +165,7 @@ While it trains (this sprint if time allows, otherwise next): `evaluate.py` and 
 - `osm_id`, copied from the input when it has one.
 
 **Dropped buildings.** A building is left out of the output when:
-- under 90 % of its footprint is imaged. HOT ruled out a no-data class, and a roof the model can't see has no class [P: my call; the alternative is to classify it anyway].
+- under 90 % of its footprint is imaged. HOT ruled out a no-data class; these roofs are dropped like low-confidence ones [V: 2026-12-10].
 - its confidence is below `confidence_threshold`. HOT wants low-confidence buildings dropped [V: HOT, 2026-12-10], as the building-damage model does. The default is chosen on base/val and written to the STAC item [P].
 
 **CPU budget.** The target was under 50 ms per roof on 2 threads. Measured: about 90 ms per roof on a laptop CPU [V], so 1,000 buildings take about 1.5 minutes per request. That is acceptable for a batch job, but it misses the target. If HOT needs faster, options for the fAIr pack ticket are dynamic int8 quantisation of the ONNX graph, or ORT graph optimisation [P].
