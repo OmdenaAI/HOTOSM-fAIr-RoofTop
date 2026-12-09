@@ -1,0 +1,28 @@
+import ast
+import json
+from pathlib import Path
+
+NOTEBOOK = Path(__file__).parents[2] / "experiments" / "notebooks" / "colab_train.ipynb"
+
+
+def code_cells():
+    nb = json.loads(NOTEBOOK.read_text())
+    return [c for c in nb["cells"] if c["cell_type"] == "code"]
+
+
+def python_only(source):
+    return "\n".join(line for line in source.splitlines() if not line.lstrip().startswith(("!", "%")))
+
+
+def test_notebook_cells_compile():
+    cells = code_cells()
+    assert cells
+    for k, cell in enumerate(cells):
+        compile(python_only("".join(cell["source"])), f"cell {k}", "exec")
+        assert not cell.get("outputs"), "commit the notebook without outputs"
+
+
+def test_parameters_cell_defines_run_settings():
+    first = ast.parse("".join(code_cells()[0]["source"]))
+    names = {t.id for node in first.body if isinstance(node, ast.Assign) for t in node.targets}
+    assert {"RUN_ID", "CONFIG", "REPO_SHA", "WORKERS", "TS"} <= names
