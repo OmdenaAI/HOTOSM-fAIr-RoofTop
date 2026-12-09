@@ -1,7 +1,6 @@
 """Fixed values shared by training and serving (design doc §4 and §5)."""
 
 CLASSES = ("metal", "concrete", "tiles", "thatch", "sheeting", "other")  # index = label
-NO_DATA = "no_data"
 ZOOMS = (19, 20)
 
 # crop window: a square of SCALE x the roof's longest side, at least MIN_SIDE_M ground metres

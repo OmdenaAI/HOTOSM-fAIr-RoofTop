@@ -105,11 +105,11 @@ The scores use different classes, pixel sizes and metrics: read them for trends.
 - **Crop:** the same window as the training set: a square around the roof, 1.6× its longest side and at least 24 m, cut from the chips and resized to 224 px. The roof sits in the centre with its surroundings visible.
 - **Mask:** the roof polygon is drawn on the same window and reduced to the 16 × 16 grid of image patches. The model returns a score per patch; the scores under the roof are averaged with the image token's score. fAIr's 3-band input rule holds: the mask is applied after the model, in plain numpy.
 - **Zoom:** each training roof has a z19 and a z20 crop of the same ground area; each epoch uses one of them at random. Every test is scored at both zooms. A fAIr request has one zoom: z20 recommended, z19 the minimum.
-- **Missing imagery:** a roof with imagery over less than 90 % of its footprint gets class "no data" and no confidence.
+- **Missing imagery:** a roof with imagery over less than 90 % of its footprint is left out of the output (HOT: no "no data" class).
 
 ### Output
 
-Each input polygon comes back with `roof_material` (one of the six classes, or no data), `confidence` (0–1) and `osm_id` when the input has it. Polygons come from a GeoJSON the user gives, or from OSM buildings in the area, as in fAIr's building-damage model.
+Each input polygon comes back with `roof_material` (one of the six classes), `confidence` (0–1) and `osm_id` when the input has it. Buildings below the confidence threshold, or under 90 % imaged, are dropped (HOT's decision). The model declares `mlm:tasks: classification`. Polygons come from a GeoJSON the user gives, or from OSM buildings in the area, as in fAIr's building-damage model.
 
 ### Training
 
@@ -122,6 +122,6 @@ Each input polygon comes back with `roof_material` (one of the six classes, or n
 - **Classes tied to one place:** thatch is Nacala and Kakuma, sheeting is almost all Kakuma, "other" is 90% Nacala. Scores on new regions may be lower; the unseen-city tests show it.
 - **Small classes:** about 660 concrete, 930 tiles and 740 sheeting roofs in base train.
 - **Label noise** in Open Cities tags (Dar, Accra): used only as filtered subsets or as hard tests.
-- **For HOT:** fAIr's `classification` task type ("existing geometries with attributes") has no model yet; the building-damage model declares `semantic-segmentation`. Which should RoofTop declare? Is a "no data" class with null confidence acceptable?
+- **HOT's answers (2026-12-10):** the task type is `classification`; there is no "no data" class; low-confidence buildings are dropped; training runs on a Colab L4. Still open: the threshold value, set on base val.
 - **No paper tests DINOv2 on 15–30 cm African roofs:** the model's real score is unknown until the base run.
 - **Next:** confirm ONNX export and CPU time, build pre/post-processing, base run, fine-tune, STAC item, toy dataset for CI.

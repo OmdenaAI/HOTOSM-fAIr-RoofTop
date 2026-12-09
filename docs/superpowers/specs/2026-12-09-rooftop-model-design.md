@@ -160,11 +160,13 @@ While it trains (this sprint if time allows, otherwise next): `evaluate.py` and 
 - For each polygon: the window, mosaic and cover steps of §5. Roofs with cover ≥ 0.9 are preprocessed and sent to the model in batches of 16. Then `pool_logits`, softmax, and the top class with its probability as `confidence`.
 
 **Output properties:**
-- `roof_material`: class name, or `no_data` for roofs under 90 % cover. In the STAC item this is a class with value -1 and the `nodata` flag, as in the building-damage model.
-- `confidence`: null for no-data roofs.
+- `roof_material`: one of the six class names. There is no `no_data` class [V: HOT, 2026-12-10].
+- `confidence`: the top-class probability.
 - `osm_id`, copied from the input when it has one.
 
-**Confidence threshold.** Buildings below `confidence_threshold` are dropped, as the building-damage model does. The default is 0.0, so none are dropped [?: confirm with HOT].
+**Dropped buildings.** A building is left out of the output when:
+- under 90 % of its footprint is imaged. HOT ruled out a no-data class, and a roof the model can't see has no class [P: my call; the alternative is to classify it anyway].
+- its confidence is below `confidence_threshold`. HOT wants low-confidence buildings dropped [V: HOT, 2026-12-10], as the building-damage model does. The default is chosen on base/val and written to the STAC item [P].
 
 **CPU budget.** The target was under 50 ms per roof on 2 threads. Measured: about 90 ms per roof on a laptop CPU [V], so 1,000 buildings take about 1.5 minutes per request. That is acceptable for a batch job, but it misses the target. If HOT needs faster, options for the fAIr pack ticket are dynamic int8 quantisation of the ONNX graph, or ORT graph optimisation [P].
 
@@ -222,9 +224,13 @@ Kept from this repo rather than from Trees: `docs/plan.md` and this spec are com
 
 ## 12. Open questions
 
-- **HOT:** `mlm:tasks` — `classification` (fAIr's name for "existing geometries with attributes", unused so far) or `semantic-segmentation` (what the building-damage model declares)? This only matters for the later fAIr pack.
-- **HOT:** is a `no_data` class with null confidence acceptable, and should low-confidence buildings be dropped or kept?
-- **Compute:** which Colab GPU is available decides the epoch length and batch size; the numbers in §6 assume an L4 or better.
+Answered by HOT on 2026-12-10 [V]:
+- `mlm:tasks` is `classification`.
+- No `no_data` class. Roofs under 90 % cover are dropped (§10).
+- Low-confidence buildings are dropped (§10).
+- The Colab GPU is an L4, which the numbers in §6 assume.
+
+Still open: the default `confidence_threshold` value, chosen on base/val at export.
 
 ## 13. Left to the builder
 
