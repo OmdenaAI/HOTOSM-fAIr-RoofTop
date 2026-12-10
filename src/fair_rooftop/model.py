@@ -1,6 +1,9 @@
 """DINOv2 ViT-S/14 with registers and a mask-pooled linear head (design doc §4)."""
 
+from typing import BinaryIO
+
 import timm
+import torch
 from torch import Tensor, nn
 
 from fair_rooftop.params import CLASSES, INPUT_SIZE, PATCH
@@ -45,3 +48,26 @@ def pool_logits_torch(cls_logits: Tensor, token_logits: Tensor, weights: Tensor)
     """Same formula as fair_rooftop.postprocess.pool_logits: cls + sum(w * tok) / sum(w)."""
     pooled = (token_logits * weights[:, None]).sum((2, 3)) / weights.sum((1, 2))[:, None]
     return cls_logits + pooled
+
+
+def export_onnx(model: RoofClassifier, f: str | BinaryIO, opset: int = 18) -> None:
+    """ONNX graph for fAIr: input `image` (N, 3, H, W) float32, outputs `cls_logits` and `token_logits`.
+
+    The batch axis is dynamic. Uses the legacy exporter (dynamo=False), checked at opset 18 (design doc §4).
+    """
+    was_training = model.training
+    model.eval()
+    dummy = torch.zeros(1, 3, model.grid * PATCH, model.grid * PATCH)
+    try:
+        torch.onnx.export(
+            model,
+            (dummy,),
+            f,
+            input_names=["image"],
+            output_names=["cls_logits", "token_logits"],
+            dynamic_axes={"image": {0: "batch"}, "cls_logits": {0: "batch"}, "token_logits": {0: "batch"}},
+            opset_version=opset,
+            dynamo=False,
+        )
+    finally:
+        model.train(was_training)
