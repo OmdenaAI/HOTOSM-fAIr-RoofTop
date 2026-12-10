@@ -1,4 +1,4 @@
-"""Classification metrics (design doc §7). Torch-free. This round: what early stopping needs."""
+"""Classification metrics (design doc §7). Torch-free."""
 
 import numpy as np
 
@@ -29,3 +29,27 @@ def macro_f1(y_true: np.ndarray, y_pred: np.ndarray, n_classes: int = len(CLASSE
     cm = confusion(y_true, y_pred, n_classes)
     present = cm.sum(1) > 0
     return float(per_class(cm)["f1"][present].mean())
+
+
+def report(y_true: np.ndarray, y_pred: np.ndarray, classes: tuple[str, ...] = CLASSES) -> dict:
+    """Per-class precision, recall, F1 and support, macro-F1 (present classes), accuracy and the confusion
+    matrix (rows = true class), as plain Python types for JSON."""
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
+    cm = confusion(y_true, y_pred, len(classes))
+    stats = per_class(cm)
+    support = cm.sum(1)
+    return {
+        "n": int(len(y_true)),
+        "accuracy": float(np.diag(cm).sum() / max(1, len(y_true))),
+        "macro_f1": macro_f1(y_true, y_pred, len(classes)) if len(y_true) else float("nan"),
+        "classes": {
+            name: {
+                "precision": float(stats["precision"][k]),
+                "recall": float(stats["recall"][k]),
+                "f1": float(stats["f1"][k]),
+                "support": int(support[k]),
+            }
+            for k, name in enumerate(classes)
+        },
+        "confusion": cm.tolist(),
+    }

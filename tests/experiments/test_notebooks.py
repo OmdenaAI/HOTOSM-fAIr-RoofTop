@@ -31,3 +31,9 @@ def test_parameters_cell_defines_run_settings():
 def test_staging_copies_to_a_temporary_folder_first():
     staging = next("".join(c["source"]) for c in code_cells() if "copytree" in "".join(c["source"]))
     assert ".partial" in staging and ".rename(" in staging
+
+
+def test_eval_cell_scores_best_checkpoint_on_val():
+    sources = ["".join(c["source"]) for c in code_cells()]
+    assert any("experiments.run eval $RUN_ID --group base --split val" in s for s in sources)
+    assert any("best-base-val.json" in s for s in sources)

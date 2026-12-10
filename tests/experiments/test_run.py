@@ -68,3 +68,28 @@ def test_resume_with_different_config_raises(toy_caches, tmp_path):
     run.main(["train", str(tiny_config(tmp_path, 1)), "toy-2", *args])
     with pytest.raises(ValueError):
         run.main(["train", str(tiny_config(tmp_path, 2)), "toy-2", *args])
+
+
+def test_cli_eval_reproduces_best_epoch_val_scores(toy_caches, tmp_path):
+    import csv
+
+    runs = tmp_path / "runs"
+    args = ["--cache", str(toy_caches), "--runs", str(runs)]
+    run.main(["train", str(tiny_config(tmp_path)), "toy-3", *args])
+    run.main(["eval", "toy-3", *args])
+
+    out = json.loads((runs / "toy-3" / "eval" / "best-base-val.json").read_text())
+    assert (out["run_id"], out["checkpoint"], out["group"], out["split"]) == ("toy-3", "best", "base", "val")
+    assert sorted(out["zooms"]) == ["19", "20"]
+    with open(runs / "toy-3" / "metrics.csv") as f:
+        row = next(r for r in csv.DictReader(f) if int(r["epoch"]) == out["epoch"])
+    for zoom in ("19", "20"):
+        rep = out["zooms"][zoom]
+        assert rep["n"] == len(TOY_ROOFS)
+        assert sum(map(sum, rep["confusion"])) == len(TOY_ROOFS)
+        assert rep["macro_f1"] == pytest.approx(float(row[f"val_f1_z{zoom}"]))
+
+
+def test_cli_eval_missing_checkpoint_names_it(toy_caches, tmp_path):
+    with pytest.raises(FileNotFoundError, match="best.pt"):
+        run.main(["eval", "nope", "--cache", str(toy_caches), "--runs", str(tmp_path / "runs")])

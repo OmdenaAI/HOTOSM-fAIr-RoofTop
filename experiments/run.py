@@ -1,10 +1,15 @@
-"""Colab entry point: train a run from a config.
+"""Colab entry point: train a run from a config, then score its checkpoint per class.
 
     python -m experiments.run train experiments/configs/base.yaml base-v1
+    python -m experiments.run eval base-v1 --group base --split val
 
 Caches are read from <cache>/<group>/<split> (built by experiments.extract_crops); run outputs go to
 <runs>/<run id>: config.json, env.json, metrics.csv, last.pt, best.pt. Re-running the same command after a
 disconnect resumes from last.pt; a different config for an existing run id is refused.
+
+`eval` scores <checkpoint>.pt on the plain crops of one cache at z19 and z20 and writes
+<runs>/<run id>/eval/<checkpoint>-<group>-<split>.json: per-class precision, recall, F1, support, macro-F1,
+accuracy and the confusion matrix (rows = true class) for each zoom.
 """
 
 import argparse
@@ -83,6 +88,53 @@ def cmd_train(config: Path, run_id: str, cache: Path, runs: Path) -> None:
     log.info("done: %s", result)
 
 
+def cmd_eval(run_id: str, group: str, split: str, checkpoint: str, cache: Path, runs: Path) -> Path:
+    import torch
+
+    from fair_rooftop.dataset import RoofCache
+    from fair_rooftop.evaluate import report
+    from fair_rooftop.model import RoofClassifier
+    from fair_rooftop.params import CLASSES
+    from fair_rooftop.train import TrainConfig, evaluate_cache
+
+    run_dir = runs / run_id
+    path = run_dir / f"{checkpoint}.pt"
+    if not path.exists():
+        raise FileNotFoundError(f"no checkpoint {path}")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    state = torch.load(path, map_location=device, weights_only=True)
+    cfg = TrainConfig.from_dict(state["config"])
+    model = RoofClassifier(backbone=cfg.backbone, pretrained=False).to(device)
+    model.load_state_dict(state["model"])
+    data = RoofCache.open(cache / group / split)
+    amp = cfg.amp and device.type == "cuda"  # same arithmetic as the validation pass in training
+
+    zooms = {}
+    for zoom in (19, 20):
+        res = evaluate_cache(model, data, zoom, cfg.val_batch_size, device, amp)
+        zooms[str(zoom)] = report(res["y_true"], res["y_pred"])
+    out = {
+        "run_id": run_id,
+        "checkpoint": checkpoint,
+        "epoch": state["epoch"],
+        "group": group,
+        "split": split,
+        "zooms": zooms,
+    }
+    dest = run_dir / "eval" / f"{checkpoint}-{group}-{split}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(out, indent=2))
+
+    log.info("%s epoch %d on %s/%s (%d roofs)", checkpoint, state["epoch"], group, split, data.n_roofs)
+    log.info("%-10s %8s %8s %8s", "class", "support", "F1 z19", "F1 z20")
+    for name in CLASSES:
+        z19, z20 = zooms["19"]["classes"][name], zooms["20"]["classes"][name]
+        log.info("%-10s %8d %8.3f %8.3f", name, z19["support"], z19["f1"], z20["f1"])
+    log.info("%-10s %8s %8.3f %8.3f", "macro", "", zooms["19"]["macro_f1"], zooms["20"]["macro_f1"])
+    log.info("-> %s", dest)
+    return dest
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -91,10 +143,19 @@ def main(argv=None):
     t.add_argument("run_id")
     t.add_argument("--cache", type=Path, default=CACHE_ROOT)
     t.add_argument("--runs", type=Path, default=DRIVE_ROOT / "runs")
+    e = sub.add_parser("eval")
+    e.add_argument("run_id")
+    e.add_argument("--group", default="base")
+    e.add_argument("--split", default="val")
+    e.add_argument("--checkpoint", default="best", choices=["best", "last"])
+    e.add_argument("--cache", type=Path, default=CACHE_ROOT)
+    e.add_argument("--runs", type=Path, default=DRIVE_ROOT / "runs")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     if args.cmd == "train":
         cmd_train(args.config, args.run_id, args.cache, args.runs)
+    elif args.cmd == "eval":
+        cmd_eval(args.run_id, args.group, args.split, args.checkpoint, args.cache, args.runs)
 
 
 if __name__ == "__main__":
