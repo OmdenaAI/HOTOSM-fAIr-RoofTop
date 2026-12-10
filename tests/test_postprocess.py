@@ -38,3 +38,33 @@ def test_softmax_rows_sum_to_one_large_logits():
     assert np.isfinite(p).all()
     np.testing.assert_allclose(p.sum(-1), 1.0)
     assert p[0, 0] == 1.0
+
+
+def test_classify_returns_top_class_and_confidence():
+    from fair_rooftop.postprocess import classify
+
+    probs = np.array([[0.1, 0.7, 0.05, 0.05, 0.05, 0.05], [0.05, 0.05, 0.05, 0.6, 0.2, 0.05]])
+    got = classify(probs, np.array([1.0, 0.95]), threshold=0.5)
+    assert got == [("concrete", 0.7), ("thatch", 0.6)]
+    assert all(type(c) is float for _, c in got)
+
+
+def test_classify_drops_low_confidence():
+    from fair_rooftop.postprocess import classify
+
+    probs = np.array([[0.4, 0.3, 0.1, 0.1, 0.05, 0.05], [0.9, 0.02, 0.02, 0.02, 0.02, 0.02]])
+    assert classify(probs, np.ones(2), threshold=0.5) == [None, ("metal", 0.9)]
+
+
+def test_classify_keeps_confidence_equal_to_threshold():
+    from fair_rooftop.postprocess import classify
+
+    probs = np.array([[0.5, 0.5, 0.0, 0.0, 0.0, 0.0]])
+    assert classify(probs, np.ones(1), threshold=0.5) == [("metal", 0.5)]
+
+
+def test_classify_drops_low_cover_even_when_confident():
+    from fair_rooftop.postprocess import classify
+
+    probs = np.array([[0.99, 0.002, 0.002, 0.002, 0.002, 0.002]] * 2)
+    assert classify(probs, np.array([0.89, 0.9]), threshold=0.0) == [None, ("metal", 0.99)]

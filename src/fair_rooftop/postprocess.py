@@ -6,6 +6,8 @@ per-patch logits under the roof weights equals a linear head on [CLS, roof-weigh
 
 import numpy as np
 
+from fair_rooftop.params import CLASSES, MIN_COVER
+
 
 def pool_logits(cls_logits: np.ndarray, token_logits: np.ndarray, weights: np.ndarray) -> np.ndarray:
     """cls + sum(w * tok) / sum(w), per roof: (N, C), (N, C, G, G), (N, G, G) -> (N, C)."""
@@ -16,3 +18,17 @@ def pool_logits(cls_logits: np.ndarray, token_logits: np.ndarray, weights: np.nd
 def softmax(logits: np.ndarray, axis: int = -1) -> np.ndarray:
     z = np.exp(logits - logits.max(axis=axis, keepdims=True))
     return z / z.sum(axis=axis, keepdims=True)
+
+
+def classify(probs: np.ndarray, cover: np.ndarray, threshold: float) -> list[tuple[str, float] | None]:
+    """Top class and its probability per roof, or None for a dropped roof (agreed with HOT, design doc §10).
+
+    A roof is dropped when under MIN_COVER of it is imaged or its top probability is below threshold.
+    There is no no-data class.
+    """
+    top = probs.argmax(1)
+    conf = probs[np.arange(len(probs)), top]
+    return [
+        (CLASSES[k], float(c)) if v >= MIN_COVER and c >= threshold else None
+        for k, c, v in zip(top, conf, cover, strict=True)
+    ]
