@@ -95,7 +95,8 @@ def test_cli_eval_missing_checkpoint_names_it(toy_caches, tmp_path):
         run.main(["eval", "nope", "--cache", str(toy_caches), "--runs", str(tmp_path / "runs")])
 
 
-CLEAN = (None, True, False)
+# labels.geojson stores the step-8 flag as text, as the real export does
+CLEAN = (None, "True", "False")
 
 
 @pytest.fixture
@@ -130,8 +131,8 @@ def test_cli_eval_adds_block_intervals_sources_and_checked_subset(toy_caches_wit
     ev = _train_and_eval(toy_caches_with_props, tmp_path, "toy-4", "--min-support", "2")
     out = json.loads((ev / "best-base-val.json").read_text())
     n = len(TOY_ROOFS)
-    # labels k % 4: tiles (2) and concrete (1) count in "checked" only when clean is True
-    checked = sum(1 for k in range(n) if k % 4 not in (1, 2) or CLEAN[k % 3] is True)
+    # labels k % 4: tiles (2) and concrete (1) count in "checked" only when clean is "True"
+    checked = sum(1 for k in range(n) if k % 4 not in (1, 2) or CLEAN[k % 3] == "True")
     for zoom in ("19", "20"):
         rep = out["zooms"][zoom]
         assert rep["min_support"] == 2

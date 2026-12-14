@@ -158,12 +158,12 @@ def cmd_eval(
         [r.get("block") or b for r, b in zip(roofs, _roof_blocks(data, BOOT_ZOOM), strict=True)], dtype=str
     )
     sources = np.array([str(r.get("source", "")) for r in roofs], dtype=str)
-    clean = [r.get("clean") for r in roofs]
+    clean = [r.get("clean") for r in roofs]  # labels.geojson writes the flag as "True"/"False" text
     subsets = {}
     if any(c is not None for c in clean):
         audited = {CLASSES.index(c) for c in CHECKED_CLASSES}
         subsets["checked"] = np.array(
-            [lab not in audited or c is True for lab, c in zip(data.labels, clean, strict=True)]
+            [lab not in audited or str(c) == "True" for lab, c in zip(data.labels, clean, strict=True)]
         )
     far_excluded = None
     if far_from:
