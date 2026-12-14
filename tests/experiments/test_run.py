@@ -93,3 +93,94 @@ def test_cli_eval_reproduces_best_epoch_val_scores(toy_caches, tmp_path):
 def test_cli_eval_missing_checkpoint_names_it(toy_caches, tmp_path):
     with pytest.raises(FileNotFoundError, match="best.pt"):
         run.main(["eval", "nope", "--cache", str(toy_caches), "--runs", str(tmp_path / "runs")])
+
+
+CLEAN = (None, True, False)
+
+
+@pytest.fixture
+def toy_caches_with_props(toy_set, tmp_path):
+    """train and val caches whose roofs carry source, block and the step-8 clean flag, like labels.geojson."""
+    chips = chip_index(toy_set / "oam")
+    for split in ("train", "val"):
+        w = CacheWriter(tmp_path / "cache" / "base" / split)
+        for k, roof in enumerate(TOY_ROOFS):
+            items, _ = roof_items(roof["geometry"], chips)
+            props = {
+                "roof_id": roof["roof_id"],
+                "source": "a" if k % 2 else "b",
+                "site": "s",
+                "block": f"blk{k % 3}",
+                "clean": CLEAN[k % 3],
+            }
+            w.add(props, k % 4, items)
+        w.close()
+    return tmp_path / "cache"
+
+
+def _train_and_eval(cache, tmp_path, run_id, *eval_args):
+    runs = tmp_path / "runs"
+    args = ["--cache", str(cache), "--runs", str(runs)]
+    run.main(["train", str(tiny_config(tmp_path)), run_id, *args])
+    run.main(["eval", run_id, *args, "--n-boot", "50", *eval_args])
+    return runs / run_id / "eval"
+
+
+def test_cli_eval_adds_block_intervals_sources_and_checked_subset(toy_caches_with_props, tmp_path):
+    ev = _train_and_eval(toy_caches_with_props, tmp_path, "toy-4", "--min-support", "2")
+    out = json.loads((ev / "best-base-val.json").read_text())
+    n = len(TOY_ROOFS)
+    # labels k % 4: tiles (2) and concrete (1) count in "checked" only when clean is True
+    checked = sum(1 for k in range(n) if k % 4 not in (1, 2) or CLEAN[k % 3] is True)
+    for zoom in ("19", "20"):
+        rep = out["zooms"][zoom]
+        assert rep["min_support"] == 2
+        assert rep["ci"]["n_blocks"] == 3
+        lo, hi = rep["ci"]["macro_f1"]["lo"], rep["ci"]["macro_f1"]["hi"]
+        assert lo <= hi
+        assert sorted(rep["by_source"]) == ["a", "b"]
+        assert sum(r["n"] for r in rep["by_source"].values()) == n
+        assert rep["subsets"]["checked"]["n"] == checked
+        assert "ci" in rep["subsets"]["checked"]
+
+
+def test_cli_eval_writes_per_roof_predictions(toy_caches_with_props, tmp_path):
+    import csv
+
+    ev = _train_and_eval(toy_caches_with_props, tmp_path, "toy-5")
+    with open(ev / "best-base-val-roofs.csv") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == len(TOY_ROOFS)
+    assert {
+        "roof_id",
+        "source",
+        "site",
+        "block",
+        "clean",
+        "true",
+        "pred_z19",
+        "conf_z19",
+        "pred_z20",
+        "conf_z20",
+    } <= set(rows[0])
+    out = json.loads((ev / "best-base-val.json").read_text())
+    cm = out["zooms"]["19"]["confusion"]
+    right = sum(r["true"] == r["pred_z19"] for r in rows)
+    assert right == sum(cm[k][k] for k in range(len(cm)))
+    assert all(0 < float(r["conf_z19"]) <= 1 for r in rows)
+
+
+def test_cli_eval_far_from_drops_roofs_in_blocks_of_other_caches(toy_caches_with_props, tmp_path):
+    # val holds the same roofs as train, so every val roof shares a z17 block with a train roof
+    ev = _train_and_eval(toy_caches_with_props, tmp_path, "toy-6", "--far-from", "base/train")
+    out = json.loads((ev / "best-base-val.json").read_text())
+    assert out["far_from"] == ["base/train"]
+    assert out["far_excluded"] == len(TOY_ROOFS)
+    assert out["zooms"]["19"]["subsets"]["far"] == {"n": 0}
+
+
+def test_cli_table_collects_eval_files(toy_caches_with_props, tmp_path):
+    ev = _train_and_eval(toy_caches_with_props, tmp_path, "toy-7")
+    run.main(["table", "toy-7", "--runs", str(tmp_path / "runs")])
+    text = (ev / "summary.md").read_text()
+    assert "base/val" in text and "macro-F1" in text and "metal" in text

@@ -49,3 +49,67 @@ def test_report_hand_example():
     assert rep["classes"]["thatch"]["support"] == 0
     assert rep["confusion"][0] == [1, 1, 0, 0, 0, 0]
     assert sum(map(sum, rep["confusion"])) == 4
+
+
+def test_report_supported_macro_leaves_out_small_classes():
+    from fair_rooftop.evaluate import report
+
+    y_true = np.array([0] * 25 + [1] * 25 + [2] * 3)
+    y_pred = np.array([0] * 25 + [1] * 20 + [0] * 5 + [1] * 3)
+    rep = report(y_true, y_pred, min_support=20)
+    f1 = {k: v["f1"] for k, v in rep["classes"].items()}
+    assert rep["min_support"] == 20
+    assert rep["small_classes"] == ["tiles"]
+    assert rep["macro_f1_supported"] == pytest.approx((f1["metal"] + f1["concrete"]) / 2)
+    assert rep["macro_f1"] == pytest.approx((f1["metal"] + f1["concrete"] + f1["tiles"]) / 3)
+
+
+def test_block_bootstrap_perfect_predictions():
+    from fair_rooftop.evaluate import block_bootstrap
+
+    y = np.array([0, 1, 2, 0, 1, 2])
+    ci = block_bootstrap(y, y, np.array(["a", "a", "b", "b", "c", "c"]), n_boot=50)
+    assert ci["macro_f1"] == {"lo": 1.0, "hi": 1.0}
+    assert ci["accuracy"] == {"lo": 1.0, "hi": 1.0}
+    assert ci["classes"]["metal"]["f1"] == {"lo": 1.0, "hi": 1.0}
+
+
+def test_block_bootstrap_resamples_whole_blocks():
+    from fair_rooftop.evaluate import block_bootstrap
+
+    # block a: 50 roofs all right; block b: 50 roofs all wrong. Drawing whole blocks gives accuracy 0, 0.5
+    # or 1; drawing single roofs would give a narrow range around 0.5.
+    y_true = np.zeros(100, np.int64)
+    y_pred = np.r_[np.zeros(50, np.int64), np.ones(50, np.int64)]
+    blocks = np.array(["a"] * 50 + ["b"] * 50)
+    ci = block_bootstrap(y_true, y_pred, blocks, n_boot=400, seed=1)
+    assert ci["accuracy"] == {"lo": 0.0, "hi": 1.0}
+    assert ci["n_blocks"] == 2
+
+
+def test_block_bootstrap_is_seeded():
+    from fair_rooftop.evaluate import block_bootstrap
+
+    rng = np.random.default_rng(0)
+    y_true, y_pred = rng.integers(0, 6, 300), rng.integers(0, 6, 300)
+    blocks = rng.integers(0, 30, 300)
+    assert block_bootstrap(y_true, y_pred, blocks, seed=3) == block_bootstrap(y_true, y_pred, blocks, seed=3)
+
+
+def test_merc_block_is_the_xyz_tile_of_the_bounds_centre():
+    import math
+
+    from fair_rooftop.evaluate import merc_block
+    from fair_rooftop.window import bounds, to_mercator
+
+    lon, lat, z = 39.27, -6.81, 17
+    geom = {
+        "type": "Polygon",
+        "coordinates": [
+            [[lon, lat], [lon + 1e-5, lat], [lon + 1e-5, lat + 1e-5], [lon, lat + 1e-5], [lon, lat]]
+        ],
+    }
+    n = 2**z
+    x = int((lon + 180) / 360 * n)
+    y = int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n)
+    assert merc_block(bounds(to_mercator(geom)), z) == f"{z}/{x}/{y}"

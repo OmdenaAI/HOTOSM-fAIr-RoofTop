@@ -123,19 +123,28 @@ def _autocast(device: torch.device, enabled: bool):
 
 @torch.no_grad()
 def evaluate_cache(model, cache: RoofCache, zoom: int, batch_size: int, device, amp: bool = False) -> dict:
-    """Macro-F1 of the plain (unaugmented) crops of every roof in a cache at one zoom."""
+    """Macro-F1 of the plain (unaugmented) crops of every roof in a cache at one zoom, with every roof's
+    predicted class (`y_pred`) and its probability (`confidence`)."""
     device = torch.device(device)
     model.eval()
-    preds = []
+    preds, confs = [], []
     for start in range(0, cache.n_roofs, batch_size):
         samples = [make_sample(cache, i, zoom) for i in range(start, min(start + batch_size, cache.n_roofs))]
         image = torch.from_numpy(np.stack([s[0] for s in samples])).to(device)
         weights = torch.from_numpy(np.stack([s[1] for s in samples])).to(device)
         with _autocast(device, amp):
             cls, tok = model(image)
-        preds.append(pool_logits_torch(cls.float(), tok.float(), weights).argmax(1).cpu().numpy())
+        conf, pred = pool_logits_torch(cls.float(), tok.float(), weights).softmax(1).max(1)
+        preds.append(pred.cpu().numpy())
+        confs.append(conf.cpu().numpy())
     y_pred = np.concatenate(preds) if preds else np.zeros(0, np.int64)
-    return {"macro_f1": macro_f1(cache.labels, y_pred), "y_true": cache.labels, "y_pred": y_pred}
+    confidence = np.concatenate(confs) if confs else np.zeros(0, np.float32)
+    return {
+        "macro_f1": macro_f1(cache.labels, y_pred),
+        "y_true": cache.labels,
+        "y_pred": y_pred,
+        "confidence": confidence,
+    }
 
 
 def _truncate_metrics(path: Path, last_epoch: int) -> None:

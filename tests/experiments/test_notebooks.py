@@ -37,3 +37,16 @@ def test_eval_cell_scores_best_checkpoint_on_val():
     sources = ["".join(c["source"]) for c in code_cells()]
     assert any("experiments.run eval $RUN_ID --group base --split val" in s for s in sources)
     assert any("best-base-val.json" in s for s in sources)
+
+
+def test_test_sets_are_staged_cached_scored_and_tabulated():
+    sources = ["".join(c["source"]) for c in code_cells()]
+    joined = "\n".join(sources)
+    assert any("TEST_GROUPS" in s and "copytree" in s for s in sources)
+    assert "--splits test" in joined
+    for group in ("base", "hot", "test_dar", "test_acc", "test_ptn"):
+        assert f'"{group}"' in joined
+    assert "experiments.run eval $RUN_ID --group $group --split test" in joined
+    assert "--far-from base/train,base/val,base/test" in joined
+    assert "experiments.run table $RUN_ID" in joined
+    assert "summary.md" in joined

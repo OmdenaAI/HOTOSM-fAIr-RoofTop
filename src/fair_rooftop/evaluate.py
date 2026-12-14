@@ -1,8 +1,11 @@
 """Classification metrics (design doc §7). Torch-free."""
 
+import math
+
 import numpy as np
 
 from fair_rooftop.params import CLASSES
+from fair_rooftop.window import ORIGIN
 
 
 def confusion(y_true: np.ndarray, y_pred: np.ndarray, n_classes: int = len(CLASSES)) -> np.ndarray:
@@ -31,17 +34,30 @@ def macro_f1(y_true: np.ndarray, y_pred: np.ndarray, n_classes: int = len(CLASSE
     return float(per_class(cm)["f1"][present].mean())
 
 
-def report(y_true: np.ndarray, y_pred: np.ndarray, classes: tuple[str, ...] = CLASSES) -> dict:
+def _supported(support: np.ndarray, min_support: int) -> np.ndarray:
+    return support >= max(1, min_support)
+
+
+def report(
+    y_true: np.ndarray, y_pred: np.ndarray, classes: tuple[str, ...] = CLASSES, min_support: int = 1
+) -> dict:
     """Per-class precision, recall, F1 and support, macro-F1 (present classes), accuracy and the confusion
-    matrix (rows = true class), as plain Python types for JSON."""
+    matrix (rows = true class), as plain Python types for JSON.
+
+    `macro_f1_supported` averages only the classes with at least `min_support` roofs; the present classes
+    below it are listed in `small_classes` (their F1 rests on a handful of roofs)."""
     y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
     cm = confusion(y_true, y_pred, len(classes))
     stats = per_class(cm)
     support = cm.sum(1)
+    keep = _supported(support, min_support)
     return {
         "n": int(len(y_true)),
         "accuracy": float(np.diag(cm).sum() / max(1, len(y_true))),
         "macro_f1": macro_f1(y_true, y_pred, len(classes)) if len(y_true) else float("nan"),
+        "macro_f1_supported": float(stats["f1"][keep].mean()) if keep.any() else float("nan"),
+        "min_support": int(min_support),
+        "small_classes": [name for k, name in enumerate(classes) if 0 < support[k] < min_support],
         "classes": {
             name: {
                 "precision": float(stats["precision"][k]),
@@ -53,3 +69,61 @@ def report(y_true: np.ndarray, y_pred: np.ndarray, classes: tuple[str, ...] = CL
         },
         "confusion": cm.tolist(),
     }
+
+
+def block_bootstrap(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    blocks: np.ndarray,
+    n_boot: int = 1000,
+    seed: int = 0,
+    classes: tuple[str, ...] = CLASSES,
+    min_support: int = 1,
+) -> dict:
+    """95 % percentile intervals of macro-F1, supported macro-F1, accuracy and per-class P/R/F1, drawing
+    whole blocks with replacement (neighbouring roofs are not independent, so drawing single roofs would
+    give intervals that are too narrow). A class absent from a draw is left out of that draw's
+    per-class values; `macro_f1_supported` keeps the classes supported in the full set."""
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
+    _, block_idx = np.unique(np.asarray(blocks), return_inverse=True)
+    n_blocks = int(block_idx.max()) + 1 if len(block_idx) else 0
+    members = [np.flatnonzero(block_idx == b) for b in range(n_blocks)]
+    k = len(classes)
+    keep = _supported(confusion(y_true, y_pred, k).sum(1), min_support)
+    rng = np.random.default_rng(seed)
+    acc, mf1, mf1s = np.empty(n_boot), np.empty(n_boot), np.empty(n_boot)
+    cls = {m: np.full((n_boot, k), np.nan) for m in ("precision", "recall", "f1")}
+    for b in range(n_boot):
+        idx = np.concatenate([members[j] for j in rng.integers(0, n_blocks, n_blocks)])
+        cm = confusion(y_true[idx], y_pred[idx], k)
+        stats = per_class(cm)
+        present = cm.sum(1) > 0
+        acc[b] = np.diag(cm).sum() / len(idx)
+        mf1[b] = stats["f1"][present].mean()
+        mf1s[b] = stats["f1"][keep & present].mean() if (keep & present).any() else np.nan
+        for m in cls:
+            cls[m][b, present] = stats[m][present]
+
+    def ci(v):
+        v = v[~np.isnan(v)]
+        if not len(v):
+            return {"lo": None, "hi": None}
+        return {"lo": float(np.percentile(v, 2.5)), "hi": float(np.percentile(v, 97.5))}
+
+    return {
+        "n_boot": int(n_boot),
+        "n_blocks": n_blocks,
+        "macro_f1": ci(mf1),
+        "macro_f1_supported": ci(mf1s),
+        "accuracy": ci(acc),
+        "classes": {name: {m: ci(cls[m][:, j]) for m in cls} for j, name in enumerate(classes)},
+    }
+
+
+def merc_block(bounds_merc: tuple[float, ...], zoom: int) -> str:
+    """ "z/x/y" of the XYZ tile holding the centre of EPSG:3857 bounds (minx, miny, maxx, maxy)."""
+    cx, cy = (bounds_merc[0] + bounds_merc[2]) / 2, (bounds_merc[1] + bounds_merc[3]) / 2
+    n = 2**zoom
+    x = math.floor((cx + ORIGIN) / (2 * ORIGIN) * n)
+    y = math.floor((ORIGIN - cy) / (2 * ORIGIN) * n)
+    return f"{zoom}/{x}/{y}"
