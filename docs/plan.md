@@ -46,13 +46,13 @@ The full mapping (96 values) is `datasets_study/roofstudy/class_map.csv`.
 | KakumaAerial | Kenya (refugee camp) | CC-BY-4.0 | metal, thatch, plastic sheeting | **Base** — only real sheeting source; ~20% bad outlines filtered out |
 | Open Cities: Kampala, Monrovia | Uganda, Liberia | CC-BY-4.0 | mostly metal, some tiles | **Base** |
 | Open Cities: Dar es Salaam | Tanzania | CC-BY-4.0 / ODbL | tiles, concrete (noisy labels) | **Base:** filtered tiles and concrete of 5 scenes. **Rest: test only** |
-| Open Cities: Accra, Port-au-Prince | Ghana, Haiti | CC-BY-4.0 | all / metal only | **Test only** |
+| Open Cities: Accra, Pointe-Noire | Ghana, Congo | CC-BY-4.0 | all / metal only | **Test only** |
 | Bonn, RoofNet | Germany / global | NC imagery | — | Excluded (NC, satellite) |
 | Caribbean (DrivenData, GFDRR) | Caribbean | Competition terms / unreleased | — | Excluded |
 
 There is no separate pretraining dataset: the **base set** plays that role (only the weights reach fAIr), and **HOT's guru set** is the fAIr fine-tuning and test data. The full comparison is in `data/dataset_selection_discussion.md`.
 
-**Label cleaning:** Kakuma outlines that sit on empty ground are dropped (step-7 filter, 2,249 of 11,001). Dar tiles and concrete were checked by eye and filtered to about 90% precision (step 8). Port-au-Prince was checked by eye: 92% of judged roofs are metal (step 8b).
+**Label cleaning:** Kakuma outlines that sit on empty ground are dropped (step-7 filter, 2,249 of 11,001). Dar tiles and concrete were checked by eye and filtered to about 90% precision (step 8). Pointe-Noire was checked by eye: 92% of judged roofs are metal (step 8b).
 
 ## Training data (fAIr layout)
 
@@ -69,8 +69,8 @@ About 36,000 chips (~0.9 GB). Final counts follow the last export run.
 ## Evaluation plan
 
 - **Main metric:** macro-F1 over the six classes, plus per-class F1 and the confusion matrix.
-- **Before and after fine-tuning**, on: HOT test, base test (has thatch: measures forgetting), and the unseen cities Dar, Accra and Port-au-Prince.
-- Dar tiles and concrete are also scored on their filter-checked roofs only. Port-au-Prince is metal only, so only metal recall is reported there.
+- **Before and after fine-tuning**, on: HOT test, base test (has thatch: measures forgetting), the unseen cities Accra and Pointe-Noire, and the Dar scenes not used in training (Dar is not fully unseen: 5 of its scenes are in base).
+- Dar tiles and concrete are also scored on their filter-checked roofs only. Pointe-Noire is metal only, so only metal recall is reported there.
 - If fine-tuning makes thatch worse, replay base data during fine-tuning.
 
 ## Model (proposed)
