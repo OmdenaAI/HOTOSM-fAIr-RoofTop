@@ -162,3 +162,60 @@ def test_train_logs_each_epoch(toy_cache, tmp_path, caplog):
     train(TrainConfig(**TINY), toy_cache, toy_cache, tmp_path / "run", device="cpu")
     lines = [r.getMessage() for r in caplog.records if r.name == "fair_rooftop.train"]
     assert sum("epoch" in m and "val" in m for m in lines) == 2
+
+
+def _saved_base(tmp_path):
+    """A stand-in base checkpoint whose weights differ from what seed 42 initialises."""
+    torch.manual_seed(123)
+    model = RoofClassifier(pretrained=False)
+    path = tmp_path / "base-run" / "best.pt"
+    path.parent.mkdir()
+    save_checkpoint({"model": model.state_dict(), "config": {}, "epoch": 0, "score": 0.0}, path)
+    return model.state_dict(), path
+
+
+FROZEN = dict(TINY, epochs=1, backbone_lr=0.0, head_lr=0.0)  # learning rate 0: weights stay as loaded
+
+
+def test_init_from_starts_from_the_checkpoint_weights(toy_cache, tmp_path):
+    base, path = _saved_base(tmp_path)
+    train(TrainConfig(**FROZEN, init_from=str(path)), toy_cache, toy_cache, tmp_path / "ft", device="cpu")
+    got = torch.load(tmp_path / "ft" / "last.pt", weights_only=True)["model"]
+    assert all(torch.equal(got[k], base[k]) for k in base)
+    # without init_from the same run starts from fresh weights
+    train(TrainConfig(**FROZEN), toy_cache, toy_cache, tmp_path / "fresh", device="cpu")
+    fresh = torch.load(tmp_path / "fresh" / "last.pt", weights_only=True)["model"]
+    assert not torch.equal(fresh["cls_head.weight"], base["cls_head.weight"])
+
+
+def test_resume_reads_last_not_init(toy_cache, tmp_path):
+    _, path = _saved_base(tmp_path)
+    out = tmp_path / "ft"
+    cfg = dict(TINY, init_from=str(path))
+    train(TrainConfig(**{**cfg, "epochs": 1}), toy_cache, toy_cache, out, device="cpu")
+    after_one = torch.load(out / "last.pt", weights_only=True)["model"]
+    # a second call with no epochs left must keep last.pt's weights, not reload the base
+    train(TrainConfig(**{**cfg, "epochs": 1}), toy_cache, toy_cache, out, device="cpu")
+    again = torch.load(out / "last.pt", weights_only=True)["model"]
+    assert all(torch.equal(again[k], after_one[k]) for k in after_one)
+
+
+def test_replay_needs_a_replay_cache(toy_cache, tmp_path):
+    with pytest.raises(ValueError):
+        train(TrainConfig(**TINY, replay_fraction=0.5), toy_cache, toy_cache, tmp_path / "r", device="cpu")
+
+
+def test_replay_trains_on_both_caches(toy_cache, tmp_path, monkeypatch):
+    seen = []
+    real = train_mod.make_sample
+
+    def spy(cache, i, zoom, rng=None):
+        if rng is not None:
+            seen.append(id(cache))
+        return real(cache, i, zoom, rng)
+
+    monkeypatch.setattr(train_mod, "make_sample", spy)
+    replay = RoofCache.open(toy_cache.root)  # a second cache object stands in for base train
+    cfg = TrainConfig(**{**TINY, "epochs": 1, "samples_per_epoch": 16}, replay_fraction=0.5)
+    train(cfg, toy_cache, toy_cache, tmp_path / "r", device="cpu", replay_cache=replay)
+    assert seen.count(id(replay)) == 8 and seen.count(id(toy_cache)) == 8

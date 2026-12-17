@@ -186,3 +186,29 @@ def plan_epoch(
     roofs = rng.choice(len(labels), size=n, replace=True, p=weight / weight.sum())
     zoom = rng.choice(np.asarray(zooms, dtype=np.int64), size=n)
     return np.stack([roofs.astype(np.int64), zoom], axis=1)
+
+
+def plan_mixed(
+    labels: np.ndarray,
+    replay_labels: np.ndarray | None,
+    n: int,
+    replay_fraction: float,
+    seed: int,
+    epoch: int,
+) -> np.ndarray:
+    """(n, 3) int64 rows of (set, roof index, zoom) for one fine-tuning epoch: set 0 is the training set,
+    set 1 the replay set (e.g. base train), which gets round(n * replay_fraction) rows. Each set is
+    planned by `plan_epoch` (the replay set with seed + 1), then the rows are interleaved. Without a
+    replay share the rows are exactly `plan_epoch`'s. A pure function of its arguments."""
+    if not 0.0 <= replay_fraction < 1.0:
+        raise ValueError(f"replay_fraction must be in [0, 1), got {replay_fraction}")
+    n_replay = round(n * replay_fraction)
+    main = plan_epoch(labels, n - n_replay, seed, epoch)
+    rows = np.concatenate([np.zeros((len(main), 1), np.int64), main], axis=1)
+    if n_replay == 0:
+        return rows
+    if replay_labels is None:
+        raise ValueError("a replay share needs the replay set's labels")
+    replay = plan_epoch(replay_labels, n_replay, seed + 1, epoch)
+    rows = np.concatenate([rows, np.concatenate([np.ones((n_replay, 1), np.int64), replay], axis=1)])
+    return rows[np.random.default_rng([seed, epoch, 1]).permutation(n)]

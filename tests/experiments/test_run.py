@@ -30,6 +30,40 @@ def test_unknown_top_key_raises(tmp_path):
         run.load_config(path)
 
 
+CONFIGS = BASE.parent
+
+
+def test_finetune_configs_start_from_base_v1():
+    ft = run.load_config(CONFIGS / "hot-ft.yaml")
+    rp = run.load_config(CONFIGS / "hot-ft-replay.yaml")
+    for conf in (ft, rp):
+        assert conf["data"]["group"] == "hot"
+        assert conf["hyperparameters"]["init_from"] == "base-v1/best.pt"
+        TrainConfig.from_dict(conf["hyperparameters"])
+    assert "replay" not in ft["data"] and TrainConfig.from_dict(ft["hyperparameters"]).replay_fraction == 0
+    assert rp["data"]["replay"] == "base/train" and rp["hyperparameters"]["replay_fraction"] == 0.25
+    # the two runs differ only in the replay
+    rest = {k: v for k, v in rp["hyperparameters"].items() if k != "replay_fraction"}
+    assert rest == ft["hyperparameters"]
+
+
+@pytest.mark.parametrize(
+    "data, hyper",
+    [
+        ("replay: base/train", "{}"),
+        ("", "{replay_fraction: 0.25}"),
+        ("replay: base", "{replay_fraction: 0.25}"),
+    ],
+)
+def test_replay_set_and_share_go_together(tmp_path, data, hyper):
+    path = tmp_path / "c.yaml"
+    path.write_text(
+        f"data: {{group: hot, train_split: train, val_split: val, {data}}}\nhyperparameters: {hyper}\n"
+    )
+    with pytest.raises(ValueError):
+        run.load_config(path)
+
+
 @pytest.fixture
 def toy_caches(toy_set, tmp_path):
     chips = chip_index(toy_set / "oam")
@@ -60,6 +94,39 @@ def test_cli_train_smoke(toy_caches, tmp_path):
     env = json.loads((out / "env.json").read_text())
     assert set(env) >= {"git_sha", "python", "torch", "timm", "cuda_device"}
     assert len((out / "metrics.csv").read_text().strip().splitlines()) == 3
+
+
+def test_cli_finetune_starts_from_a_run_and_replays(toy_caches, tmp_path):
+    import hashlib
+    import shutil
+
+    shutil.copytree(toy_caches / "base", toy_caches / "hot")
+    runs = tmp_path / "runs"
+    args = ["--cache", str(toy_caches), "--runs", str(runs)]
+    run.main(["train", str(tiny_config(tmp_path, 1)), "toy-base", *args])
+    ft = tmp_path / "ft.yaml"
+    ft.write_text(
+        "data: {group: hot, train_split: train, val_split: val, replay: base/train}\n"
+        "hyperparameters: {epochs: 1, samples_per_epoch: 8, batch_size: 4, val_batch_size: 8,\n"
+        "  pretrained: false, amp: false, workers: 0, warmup_epochs: 0,\n"
+        "  init_from: toy-base/best.pt, replay_fraction: 0.5}\n"
+    )
+    run.main(["train", str(ft), "toy-ft", *args])
+    env = json.loads((runs / "toy-ft" / "env.json").read_text())
+    base = runs / "toy-base" / "best.pt"
+    assert env["init_from"] == str(base)
+    assert env["init_from_sha256"] == hashlib.sha256(base.read_bytes()).hexdigest()
+    assert len((runs / "toy-ft" / "metrics.csv").read_text().strip().splitlines()) == 2
+
+
+def test_cli_finetune_with_a_missing_base_raises(toy_caches, tmp_path):
+    ft = tmp_path / "ft.yaml"
+    ft.write_text(
+        "data: {group: base, train_split: train, val_split: val}\n"
+        "hyperparameters: {epochs: 1, pretrained: false, workers: 0, init_from: nowhere/best.pt}\n"
+    )
+    with pytest.raises(FileNotFoundError):
+        run.main(["train", str(ft), "toy-x", "--cache", str(toy_caches), "--runs", str(tmp_path / "runs")])
 
 
 def test_resume_with_different_config_raises(toy_caches, tmp_path):
@@ -178,6 +245,10 @@ def test_cli_eval_far_from_drops_roofs_in_blocks_of_other_caches(toy_caches_with
     assert out["far_from"] == ["base/train"]
     assert out["far_excluded"] == len(TOY_ROOFS)
     assert out["zooms"]["19"]["subsets"]["far"] == {"n": 0}
+    import csv
+
+    with open(ev / "best-base-val-roofs.csv") as f:
+        assert {r["far"] for r in csv.DictReader(f)} == {"False"}
 
 
 def test_cli_table_collects_eval_files(toy_caches_with_props, tmp_path):
@@ -185,3 +256,56 @@ def test_cli_table_collects_eval_files(toy_caches_with_props, tmp_path):
     run.main(["table", "toy-7", "--runs", str(tmp_path / "runs")])
     text = (ev / "summary.md").read_text()
     assert "base/val" in text and "macro-F1" in text and "metal" in text
+
+
+def _perfect_copy(runs, src, dst):
+    """A second run whose per-roof predictions are all right: what `compare` should score as the gain."""
+    import csv
+    import shutil
+
+    shutil.copytree(runs / src / "eval", runs / dst / "eval")
+    for path in (runs / dst / "eval").glob("*-roofs.csv"):
+        with open(path) as f:
+            rows = list(csv.DictReader(f))
+        for r in rows:
+            r["pred_z19"] = r["pred_z20"] = r["true"]
+        with open(path, "w", newline="") as f:
+            w = csv.DictWriter(f, list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+
+
+def test_cli_compare_scores_the_change_between_runs(toy_caches_with_props, tmp_path):
+    runs = tmp_path / "runs"
+    ev = _train_and_eval(toy_caches_with_props, tmp_path, "toy-a", "--min-support", "2")
+    _perfect_copy(runs, "toy-a", "toy-b")
+    run.main(["compare", "toy-a", "toy-b", "--runs", str(runs), "--n-boot", "50", "--min-support", "2"])
+    out = json.loads((runs / "compare" / "toy-a-vs-toy-b.json").read_text())
+    ref = json.loads((ev / "best-base-val.json").read_text())
+    row = next(r for r in out["rows"] if r["set"] == "base/val" and r["subset"] == "all" and r["zoom"] == 19)
+    assert row["run"] == "toy-b" and row["roofs"] == len(TOY_ROOFS)
+    assert row["ref"]["macro_f1"] == pytest.approx(ref["zooms"]["19"]["macro_f1"])
+    assert row["new"]["macro_f1"] == 1.0
+    assert row["delta"]["macro_f1"]["delta"] == pytest.approx(1.0 - ref["zooms"]["19"]["macro_f1"])
+    subsets = {r["subset"] for r in out["rows"]}
+    # the toy set mixes sources a and b (one site): split by source, not site
+    assert {"all", "checked", "source a", "source b"} == subsets
+    text = (runs / "compare" / "toy-a-vs-toy-b.md").read_text()
+    assert "base/val" in text and "toy-b" in text and "metal" in text
+
+
+def test_cli_compare_refuses_different_roofs(toy_caches_with_props, tmp_path):
+    import csv
+
+    runs = tmp_path / "runs"
+    _train_and_eval(toy_caches_with_props, tmp_path, "toy-c")
+    _perfect_copy(runs, "toy-c", "toy-d")
+    path = runs / "toy-d" / "eval" / "best-base-val-roofs.csv"
+    with open(path) as f:
+        rows = list(csv.DictReader(f))
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, list(rows[0]))
+        w.writeheader()
+        w.writerows(rows[1:])
+    with pytest.raises(ValueError):
+        run.main(["compare", "toy-c", "toy-d", "--runs", str(runs), "--n-boot", "10"])

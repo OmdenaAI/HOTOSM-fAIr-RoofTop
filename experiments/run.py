@@ -1,11 +1,14 @@
 """Colab entry point: train a run from a config, then score its checkpoint per class.
 
     python -m experiments.run train experiments/configs/base.yaml base-v1
+    python -m experiments.run train experiments/configs/hot-ft.yaml hot-ft     # fine-tune from base-v1
     python -m experiments.run eval base-v1 --group base --split val
 
 Caches are read from <cache>/<group>/<split> (built by experiments.extract_crops); run outputs go to
 <runs>/<run id>: config.json, env.json, metrics.csv, last.pt, best.pt. Re-running the same command after a
-disconnect resumes from last.pt; a different config for an existing run id is refused.
+disconnect resumes from last.pt; a different config for an existing run id is refused. A fine-tune config
+names the checkpoint it starts from (`init_from`, relative to <runs>; its SHA-256 goes to env.json) and may
+mix in a replay set (`data.replay: <group>/<split>` with `replay_fraction`).
 
 `eval` scores <checkpoint>.pt on the plain crops of one cache at z19 and z20 and writes
 <runs>/<run id>/eval/<checkpoint>-<group>-<split>.json: per-class precision, recall, F1, support, macro-F1,
@@ -15,6 +18,12 @@ a report per source and the "checked" / "far" subsets; per-roof predictions go t
     python -m experiments.run eval base-v1 --group test_dar --split test \\
         --far-from base/train,base/val,base/test
     python -m experiments.run table base-v1      # every eval JSON of the run -> eval/summary.md
+
+`compare` reads the per-roof CSVs of a reference run (the base model) and of one or more fine-tuned runs
+scored on the same sets, and writes <runs>/compare/<ref>-vs-<runs>.md and .json: for every set, subset
+(all, checked, far, each site) and zoom, both scores and the change with a paired block-bootstrap interval.
+
+    python -m experiments.run compare base-v1 hot-ft hot-ft-replay
 """
 
 import argparse
@@ -28,6 +37,7 @@ DRIVE_ROOT = Path("/content/drive/MyDrive/fAIr-RoofTop")
 CACHE_ROOT = Path("/content/cache/crops")
 CONFIG_KEYS = ("data", "hyperparameters")
 DATA_KEYS = ("group", "train_split", "val_split")
+OPTIONAL_DATA_KEYS = ("replay",)  # "<group>/<split>" mixed into each epoch, with replay_fraction
 
 log = logging.getLogger(__name__)
 
@@ -43,10 +53,27 @@ def load_config(path: Path) -> dict:
     if unknown:
         raise ValueError(f"{path}: unknown config keys {unknown}")
     data = conf.get("data") or {}
-    if sorted(data) != sorted(DATA_KEYS):
-        raise ValueError(f"{path}: data needs exactly {list(DATA_KEYS)}, got {sorted(data)}")
+    if not set(DATA_KEYS) <= set(data) <= set(DATA_KEYS + OPTIONAL_DATA_KEYS):
+        raise ValueError(
+            f"{path}: data needs {list(DATA_KEYS)} (optional {list(OPTIONAL_DATA_KEYS)}), got {sorted(data)}"
+        )
     conf["hyperparameters"] = conf.get("hyperparameters") or {}
+    replay = data.get("replay")
+    if replay is not None and len(str(replay).split("/")) != 2:
+        raise ValueError(f"{path}: data.replay must be <group>/<split>, got {replay!r}")
+    if (replay is not None) != bool(conf["hyperparameters"].get("replay_fraction")):
+        raise ValueError(f"{path}: data.replay and hyperparameters.replay_fraction go together")
     return conf
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def env_info() -> dict:
@@ -73,23 +100,41 @@ def env_info() -> dict:
 
 
 def cmd_train(config: Path, run_id: str, cache: Path, runs: Path) -> None:
+    import dataclasses
+
     from fair_rooftop.dataset import RoofCache
     from fair_rooftop.train import TrainConfig, train
 
     conf = load_config(config)
     cfg = TrainConfig.from_dict(conf["hyperparameters"])
+    env = env_info()
+    if cfg.init_from:
+        init = Path(cfg.init_from)
+        init = init if init.is_absolute() else runs / init
+        if not init.exists():
+            raise FileNotFoundError(f"init_from {init} does not exist")
+        cfg = dataclasses.replace(cfg, init_from=str(init))
+        env["init_from"], env["init_from_sha256"] = str(init), _sha256(init)
     out = runs / run_id
     out.mkdir(parents=True, exist_ok=True)
     saved = out / "config.json"
     if saved.exists() and json.loads(saved.read_text()) != conf:
         raise ValueError(f"{out} was started with a different config; use a new run id")
     saved.write_text(json.dumps(conf, indent=2))
-    (out / "env.json").write_text(json.dumps(env_info(), indent=2))
+    (out / "env.json").write_text(json.dumps(env, indent=2))
     data = conf["data"]
     train_cache = RoofCache.open(cache / data["group"] / data["train_split"])
     val_cache = RoofCache.open(cache / data["group"] / data["val_split"])
+    replay_cache = RoofCache.open(cache / data["replay"]) if data.get("replay") else None
     log.info("train %d roofs, val %d roofs -> %s", train_cache.n_roofs, val_cache.n_roofs, out)
-    result = train(cfg, train_cache, val_cache, out)
+    if replay_cache is not None:
+        log.info(
+            "replay %s (%d roofs), %.0f %% of each epoch",
+            data["replay"],
+            replay_cache.n_roofs,
+            100 * cfg.replay_fraction,
+        )
+    result = train(cfg, train_cache, val_cache, out, replay_cache=replay_cache)
     log.info("done: %s", result)
 
 
@@ -204,6 +249,7 @@ def cmd_eval(
 
     fields = ["roof_id", "source", "site", "block", "clean", "true"]
     fields += [f"{k}_z{z}" for z in (19, 20) for k in ("pred", "conf")]
+    fields += ["far"] if far_from else []
     with open(dest.with_name(f"{dest.stem}-roofs.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fields)
         w.writeheader()
@@ -214,6 +260,8 @@ def cmd_eval(
             for z in (19, 20):
                 row[f"pred_z{z}"] = CLASSES[preds[z]["y_pred"][i]]
                 row[f"conf_z{z}"] = round(float(preds[z]["confidence"][i]), 4)
+            if far_from:
+                row["far"] = bool(subsets["far"][i])
             w.writerow(row)
 
     log.info("%s epoch %d on %s/%s (%d roofs)", checkpoint, state["epoch"], group, split, data.n_roofs)
@@ -292,6 +340,143 @@ def cmd_table(run_id: str, runs: Path) -> Path:
     return dest
 
 
+MAX_SPLIT = 6  # most sources or sites a comparison splits a set into
+
+
+def _read_roofs(path: Path) -> dict[str, dict]:
+    import csv
+
+    with open(path, newline="") as f:
+        return {r["roof_id"]: r for r in csv.DictReader(f)}
+
+
+def _subsets(rows: list[dict], new_rows: list[dict]) -> dict:
+    """Masks of the roofs each comparison row covers: all, checked (when the set has the step-8 flag), far
+    (when both runs were scored with --far-from), each source when the set mixes sources (base: Kakuma's
+    thatch shows there), else each site when there are a few (HOT: Nairobi, Stellenbosch)."""
+    import numpy as np
+
+    out = {"all": np.ones(len(rows), bool)}
+    if any(r.get("clean") for r in rows):
+        out["checked"] = np.array([r["true"] not in CHECKED_CLASSES or r["clean"] == "True" for r in rows])
+    if all(r.get("far") for r in rows) and all(r.get("far") for r in new_rows):
+        out["far"] = np.array([r["far"] == "True" for r in rows])
+    for key in ("source", "site"):
+        values = sorted({r.get(key) or "" for r in rows})
+        if 1 < len(values) <= MAX_SPLIT:
+            out.update({f"{key} {v}": np.array([(r.get(key) or "") == v for r in rows]) for v in values})
+            break
+        if len(values) > 1:  # too many to read (Dar scenes); no finer rows
+            break
+    return out
+
+
+def _arrow(a, b, d=None) -> str:
+    if a is None or a != a:
+        return "–"
+    text = f"{a:.3f} → {b:.3f}"
+    if d and d.get("delta") is not None:
+        star = " *" if d["lo"] > 0 or d["hi"] < 0 else ""
+        text += f" ({d['delta']:+.3f}, {d['lo']:+.3f}…{d['hi']:+.3f}){star}"
+    return text
+
+
+def cmd_compare(
+    ref: str, new: list[str], runs: Path, checkpoint: str = "best", n_boot: int = 1000, min_support: int = 20
+) -> Path:
+    """Score the change from `ref` to each run in `new` on every set both were evaluated on."""
+    import numpy as np
+
+    from fair_rooftop.evaluate import paired_bootstrap, report
+    from fair_rooftop.params import CLASSES
+
+    ref_files = sorted((runs / ref / "eval").glob(f"{checkpoint}-*-roofs.csv"))
+    if not ref_files:
+        raise FileNotFoundError(f"no {checkpoint}-*-roofs.csv in {runs / ref / 'eval'}; run eval first")
+    rows_out = []
+    for path in ref_files:
+        group, split = path.stem[len(checkpoint) + 1 : -len("-roofs")].rsplit("-", 1)
+        ref_roofs = _read_roofs(path)
+        for run_id in new:
+            other = runs / run_id / "eval" / path.name
+            if not other.exists():
+                log.warning("%s has no %s; skipped", run_id, path.name)
+                continue
+            new_roofs = _read_roofs(other)
+            if set(new_roofs) != set(ref_roofs):
+                raise ValueError(f"{ref} and {run_id} scored different roofs in {path.name}")
+            ids = list(ref_roofs)
+            a_rows, b_rows = [ref_roofs[i] for i in ids], [new_roofs[i] for i in ids]
+            y = np.array([CLASSES.index(r["true"]) for r in a_rows])
+            blocks = np.array([r["block"] for r in a_rows], dtype=str)
+            for subset, m in _subsets(a_rows, b_rows).items():
+                if not m.any():
+                    continue
+                for zoom in (19, 20):
+                    pa = np.array([CLASSES.index(r[f"pred_z{zoom}"]) for r in a_rows])
+                    pb = np.array([CLASSES.index(r[f"pred_z{zoom}"]) for r in b_rows])
+                    ra = report(y[m], pa[m], min_support=min_support)
+                    rb = report(y[m], pb[m], min_support=min_support)
+                    d = paired_bootstrap(
+                        y[m], pa[m], pb[m], blocks[m], n_boot=n_boot, min_support=min_support
+                    )
+                    keys = ("macro_f1", "macro_f1_supported", "accuracy")
+                    rows_out.append(
+                        {
+                            "set": f"{group}/{split}",
+                            "subset": subset,
+                            "zoom": zoom,
+                            "run": run_id,
+                            "roofs": int(m.sum()),
+                            "small_classes": ra["small_classes"],
+                            "ref": {k: ra[k] for k in keys}
+                            | {"classes": {c: ra["classes"][c] for c in CLASSES}},
+                            "new": {k: rb[k] for k in keys}
+                            | {"classes": {c: rb["classes"][c] for c in CLASSES}},
+                            "delta": d,
+                        }
+                    )
+    head = [
+        f"# {' and '.join(new)} against {ref}",
+        "",
+        f"Each cell: {ref} → run (change, 95 % paired block-bootstrap interval); * marks a change whose",
+        "interval leaves out 0. `macro-F1 (supported)` leaves out the classes in `small`.",
+        "",
+        "| set | subset | zoom | run | roofs | macro-F1 (supported) | macro-F1 | accuracy | small |",
+        "|---|---|---|---|--:|---|---|---|---|",
+    ]
+    cls_head = [
+        "",
+        "Per-class F1.",
+        "",
+        "| set | subset | zoom | run | " + " | ".join(CLASSES) + " |",
+        "|---|---|---|---|" + "---|" * len(CLASSES),
+    ]
+    lines, cls_lines = [], []
+    for r in rows_out:
+        a, b, d = r["ref"], r["new"], r["delta"]
+        lead = f"| {r['set']} | {r['subset']} | z{r['zoom']} | {r['run']} |"
+        lines.append(
+            f"{lead} {r['roofs']} "
+            + "".join(
+                f"| {_arrow(a[k], b[k], d[k])} " for k in ("macro_f1_supported", "macro_f1", "accuracy")
+            )
+            + f"| {', '.join(r['small_classes']) or '–'} |"
+        )
+        cells = []
+        for c in CLASSES:
+            ca, cb = a["classes"][c], b["classes"][c]
+            cells.append(_arrow(ca["f1"], cb["f1"], d["classes"][c]["f1"]) if ca["support"] else "–")
+        cls_lines.append(f"{lead} " + " | ".join(cells) + " |")
+    dest = runs / "compare" / f"{ref}-vs-{'-'.join(new)}.md"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("\n".join(head + lines + cls_head + cls_lines + [""]))
+    meta = {"ref": ref, "runs": new, "checkpoint": checkpoint, "n_boot": n_boot, "min_support": min_support}
+    dest.with_suffix(".json").write_text(json.dumps(meta | {"rows": rows_out}, indent=2))
+    log.info("-> %s", dest)
+    return dest
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -315,6 +500,13 @@ def main(argv=None):
     tb = sub.add_parser("table")
     tb.add_argument("run_id")
     tb.add_argument("--runs", type=Path, default=DRIVE_ROOT / "runs")
+    cp = sub.add_parser("compare")
+    cp.add_argument("ref", help="the reference run, e.g. base-v1")
+    cp.add_argument("new", nargs="+", help="runs to compare against it, e.g. hot-ft hot-ft-replay")
+    cp.add_argument("--runs", type=Path, default=DRIVE_ROOT / "runs")
+    cp.add_argument("--checkpoint", default="best", choices=["best", "last"])
+    cp.add_argument("--n-boot", type=int, default=1000)
+    cp.add_argument("--min-support", type=int, default=20)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     if args.cmd == "train":
@@ -334,6 +526,8 @@ def main(argv=None):
         )
     elif args.cmd == "table":
         cmd_table(args.run_id, args.runs)
+    elif args.cmd == "compare":
+        cmd_compare(args.ref, args.new, args.runs, args.checkpoint, args.n_boot, args.min_support)
 
 
 if __name__ == "__main__":

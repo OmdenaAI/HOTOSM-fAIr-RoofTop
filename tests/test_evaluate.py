@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fair_rooftop.evaluate import confusion, macro_f1, per_class
+from fair_rooftop.evaluate import confusion, macro_f1, paired_bootstrap, per_class, report
 
 
 def test_confusion_hand_example():
@@ -113,3 +113,39 @@ def test_merc_block_is_the_xyz_tile_of_the_bounds_centre():
     x = int((lon + 180) / 360 * n)
     y = int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n)
     assert merc_block(bounds(to_mercator(geom)), z) == f"{z}/{x}/{y}"
+
+
+def _paired_case():
+    rng = np.random.default_rng(0)
+    y = rng.integers(0, 4, 400)
+    blocks = np.repeat(np.arange(40), 10).astype(str)
+    worse = np.where(rng.random(400) < 0.5, (y + 1) % 4, y)  # half wrong
+    return y, worse, blocks
+
+
+def test_paired_bootstrap_of_a_model_against_itself_is_zero():
+    y, a, blocks = _paired_case()
+    d = paired_bootstrap(y, a, a, blocks, n_boot=200)
+    assert d["macro_f1"] == {"delta": 0.0, "lo": 0.0, "hi": 0.0}
+    assert d["classes"]["metal"]["f1"]["delta"] == 0.0
+
+
+def test_paired_bootstrap_sees_a_better_model():
+    y, a, blocks = _paired_case()
+    d = paired_bootstrap(y, a, y, blocks, n_boot=200)
+    want = 1.0 - report(y, a)["macro_f1"]
+    assert d["macro_f1"]["delta"] == pytest.approx(want)
+    assert 0 < d["macro_f1"]["lo"] <= want <= d["macro_f1"]["hi"]
+    assert d["accuracy"]["lo"] > 0 and d["n_blocks"] == 40
+    assert d == paired_bootstrap(y, a, y, blocks, n_boot=200)
+    # classes absent from y_true get no delta
+    assert d["classes"]["sheeting"]["f1"] == {"delta": None, "lo": None, "hi": None}
+
+
+def test_paired_bootstrap_supported_drops_small_classes():
+    y, a, blocks = _paired_case()
+    y = y.copy()
+    y[:5] = 5  # five "other" roofs
+    d = paired_bootstrap(y, a, y, blocks, n_boot=50, min_support=20)
+    full = report(y, a, min_support=20)
+    assert d["macro_f1_supported"]["delta"] == pytest.approx(1.0 - full["macro_f1_supported"])

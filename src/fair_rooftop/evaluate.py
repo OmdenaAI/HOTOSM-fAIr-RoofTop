@@ -120,6 +120,72 @@ def block_bootstrap(
     }
 
 
+def _scores(cm: np.ndarray, keep: np.ndarray) -> tuple[float, float, float, np.ndarray]:
+    """(macro-F1, supported macro-F1, accuracy, per-class F1 with NaN for absent classes) of a confusion."""
+    stats = per_class(cm)
+    present = cm.sum(1) > 0
+    f1 = np.where(present, stats["f1"], np.nan)
+    sup = keep & present
+    return (
+        float(stats["f1"][present].mean()) if present.any() else np.nan,
+        float(stats["f1"][sup].mean()) if sup.any() else np.nan,
+        float(np.diag(cm).sum() / max(1, cm.sum())),
+        f1,
+    )
+
+
+def paired_bootstrap(
+    y_true: np.ndarray,
+    pred_a: np.ndarray,
+    pred_b: np.ndarray,
+    blocks: np.ndarray,
+    n_boot: int = 1000,
+    seed: int = 0,
+    classes: tuple[str, ...] = CLASSES,
+    min_support: int = 1,
+) -> dict:
+    """The change from model A to model B on the same roofs (B minus A) in macro-F1, supported macro-F1,
+    accuracy and per-class F1, each with a 95 % interval from one block bootstrap: every draw scores both
+    models on the same blocks, so the interval is of the difference itself, which is narrower than two
+    separate intervals suggest. A class absent from y_true gets no delta."""
+    y_true, pred_a, pred_b = np.asarray(y_true), np.asarray(pred_a), np.asarray(pred_b)
+    _, block_idx = np.unique(np.asarray(blocks), return_inverse=True)
+    n_blocks = int(block_idx.max()) + 1 if len(block_idx) else 0
+    members = [np.flatnonzero(block_idx == b) for b in range(n_blocks)]
+    k = len(classes)
+    keep = _supported(confusion(y_true, pred_a, k).sum(1), min_support)
+
+    def diff(idx):
+        sa = _scores(confusion(y_true[idx], pred_a[idx], k), keep)
+        sb = _scores(confusion(y_true[idx], pred_b[idx], k), keep)
+        return [b - a for a, b in zip(sa, sb, strict=True)]
+
+    point = diff(np.arange(len(y_true)))
+    rng = np.random.default_rng(seed)
+    draws = [
+        diff(np.concatenate([members[j] for j in rng.integers(0, n_blocks, n_blocks)])) for _ in range(n_boot)
+    ]
+
+    def summary(delta, values):
+        values = np.asarray(values, np.float64)
+        values = values[~np.isnan(values)]
+        if delta != delta or not len(values):  # NaN: the class is absent
+            return {"delta": None, "lo": None, "hi": None}
+        return {
+            "delta": float(delta),
+            "lo": float(np.percentile(values, 2.5)),
+            "hi": float(np.percentile(values, 97.5)),
+        }
+
+    names = ("macro_f1", "macro_f1_supported", "accuracy")
+    out = {"n_boot": int(n_boot), "n_blocks": n_blocks}
+    out.update({m: summary(point[j], [d[j] for d in draws]) for j, m in enumerate(names)})
+    out["classes"] = {
+        name: {"f1": summary(point[3][c], [d[3][c] for d in draws])} for c, name in enumerate(classes)
+    }
+    return out
+
+
 def merc_block(bounds_merc: tuple[float, ...], zoom: int) -> str:
     """ "z/x/y" of the XYZ tile holding the centre of EPSG:3857 bounds (minx, miny, maxx, maxy)."""
     cx, cy = (bounds_merc[0] + bounds_merc[2]) / 2, (bounds_merc[1] + bounds_merc[3]) / 2

@@ -1,4 +1,7 @@
-"""Base training loop (design doc §6): layer-decayed AdamW, cosine schedule, early stopping, resume."""
+"""Training loop (design doc §6): layer-decayed AdamW, cosine schedule, early stopping, resume.
+
+Fine-tuning starts from a checkpoint's weights (`init_from`) and may draw a share of each epoch from a replay
+set (`replay_fraction`)."""
 
 import csv
 import dataclasses
@@ -14,7 +17,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from fair_rooftop.dataset import RoofCache, make_sample, plan_epoch
+from fair_rooftop.dataset import RoofCache, make_sample, plan_mixed
 from fair_rooftop.evaluate import macro_f1
 from fair_rooftop.model import BACKBONE, RoofClassifier, pool_logits_torch
 
@@ -43,6 +46,8 @@ class TrainConfig:
     pretrained: bool = True
     backbone: str = BACKBONE
     val_batch_size: int = 128
+    init_from: str | None = None  # checkpoint whose weights a fine-tune starts from (e.g. the base best.pt)
+    replay_fraction: float = 0.0  # share of each epoch drawn from the replay cache
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrainConfig":
@@ -104,16 +109,18 @@ def save_checkpoint(state: dict, path: Path) -> None:
 
 
 class _PlanDataset(Dataset):
-    def __init__(self, cache: RoofCache, plan: np.ndarray, seed: int, epoch: int):
-        self.cache, self.plan, self.seed, self.epoch = cache, plan, seed, epoch
+    """Rows of (set, roof, zoom) from `plan_mixed`; set indexes `caches`."""
+
+    def __init__(self, caches: list[RoofCache], plan: np.ndarray, seed: int, epoch: int):
+        self.caches, self.plan, self.seed, self.epoch = caches, plan, seed, epoch
 
     def __len__(self):
         return len(self.plan)
 
     def __getitem__(self, k):
-        i, zoom = (int(v) for v in self.plan[k])
+        c, i, zoom = (int(v) for v in self.plan[k])
         rng = np.random.default_rng([self.seed, self.epoch, k])
-        image, weights, label = make_sample(self.cache, i, zoom, rng)
+        image, weights, label = make_sample(self.caches[c], i, zoom, rng)
         return torch.from_numpy(image), torch.from_numpy(weights), label
 
 
@@ -170,9 +177,18 @@ def _append_metrics(path: Path, row: dict) -> None:
 
 
 def train(
-    cfg: TrainConfig, train_cache: RoofCache, val_cache: RoofCache, out_dir: Path, device: str | None = None
+    cfg: TrainConfig,
+    train_cache: RoofCache,
+    val_cache: RoofCache,
+    out_dir: Path,
+    device: str | None = None,
+    replay_cache: RoofCache | None = None,
 ) -> TrainResult:
-    """Train, keeping last.pt (resumable) and best.pt (best val score) in out_dir; resumes from last.pt."""
+    """Train, keeping last.pt (resumable) and best.pt (best val score) in out_dir; resumes from last.pt.
+    A new run starts from `cfg.init_from`'s weights when set (optimizer, schedule and epochs start fresh);
+    `cfg.replay_fraction` of each epoch is drawn from `replay_cache`."""
+    if cfg.replay_fraction > 0 and replay_cache is None:
+        raise ValueError("replay_fraction > 0 needs a replay cache")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -210,6 +226,9 @@ def train(
             if best["score"] > best_score:
                 best_score, best_epoch = best["score"], best["epoch"]
         _truncate_metrics(out_dir / "metrics.csv", state["epoch"])
+    elif cfg.init_from:
+        model.load_state_dict(torch.load(cfg.init_from, map_location=device, weights_only=True)["model"])
+        log.info("starting from the weights of %s", cfg.init_from)
 
     epoch = start_epoch - 1
     for epoch in range(start_epoch, cfg.epochs):
@@ -218,9 +237,12 @@ def train(
             break
         t0 = time.time()
         model.train()
-        plan = plan_epoch(train_cache.labels, cfg.samples_per_epoch, cfg.seed, epoch)
+        replay_labels = replay_cache.labels if replay_cache is not None else None
+        plan = plan_mixed(
+            train_cache.labels, replay_labels, cfg.samples_per_epoch, cfg.replay_fraction, cfg.seed, epoch
+        )
         loader = DataLoader(
-            _PlanDataset(train_cache, plan, cfg.seed, epoch),
+            _PlanDataset([train_cache, replay_cache], plan, cfg.seed, epoch),
             batch_size=cfg.batch_size,
             shuffle=False,
             num_workers=cfg.workers,

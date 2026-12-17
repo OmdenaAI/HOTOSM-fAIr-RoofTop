@@ -25,7 +25,7 @@ def test_notebook_cells_compile():
 def test_parameters_cell_defines_run_settings():
     first = ast.parse("".join(code_cells()[0]["source"]))
     names = {t.id for node in first.body if isinstance(node, ast.Assign) for t in node.targets}
-    assert {"RUN_ID", "CONFIG", "REPO_SHA", "WORKERS", "TS"} <= names
+    assert {"RUN_ID", "CONFIG", "REPO_SHA", "WORKERS", "TS", "BASE_RUN"} <= names
 
 
 def test_staging_copies_to_a_temporary_folder_first():
@@ -50,3 +50,14 @@ def test_test_sets_are_staged_cached_scored_and_tabulated():
     assert "--far-from base/train,base/val,base/test" in joined
     assert "experiments.run table $RUN_ID" in joined
     assert "summary.md" in joined
+
+
+def test_finetune_runs_are_compared_with_the_base_run():
+    first = ast.parse("".join(code_cells()[0]["source"]))
+    names = {t.id for node in first.body if isinstance(node, ast.Assign) for t in node.targets}
+    assert "BASE_RUN" in names
+    joined = "\n".join("".join(c["source"]) for c in code_cells())
+    # the base run is rescored with the current code when its CSVs predate the far column
+    assert "experiments.run eval $BASE_RUN" in joined
+    assert "experiments.run compare $BASE_RUN $RUN_ID" in joined
+    assert "{BASE_RUN}-vs-{RUN_ID}.md" in joined
