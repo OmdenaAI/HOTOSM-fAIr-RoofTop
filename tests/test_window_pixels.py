@@ -1,12 +1,15 @@
 import numpy as np
 import pytest
 import rasterio
+from rasterio.transform import Affine
 
 from fair_rooftop.window import (
+    ORIGIN,
     TILE_SIZE,
     Window,
     chip_index,
     mosaic,
+    resolution,
     roof_cover,
     roof_mask,
     to_mercator,
@@ -97,3 +100,32 @@ def test_cover_drops_with_missing_chip(tmp_path, drop):
         assert 0.0 < cover < 1.0
     else:
         assert cover == 1.0
+
+
+def _write_plain_chip(path, data, x, y, z):
+    """A chip with arbitrary band count and dtype on the tile grid, for the 8-bit RGB contract."""
+    res = resolution(z)
+    transform = Affine(res, 0, -ORIGIN + x * TILE_SIZE * res, 0, -res, ORIGIN - y * TILE_SIZE * res)
+    count, dtype = data.shape[0], data.dtype.name
+    profile = dict(driver="GTiff", width=TILE_SIZE, height=TILE_SIZE, count=count, dtype=dtype)
+    with rasterio.open(path, "w", crs="EPSG:3857", transform=transform, **profile) as dst:
+        dst.write(data)
+
+
+@pytest.mark.parametrize(
+    "data, match",
+    [
+        (np.full((3, TILE_SIZE, TILE_SIZE), 300, np.uint16), "uint16"),
+        (np.full((3, TILE_SIZE, TILE_SIZE), 0.5, np.float32), "float32"),
+        (np.full((1, TILE_SIZE, TILE_SIZE), 120, np.uint8), "1 band"),
+    ],
+)
+def test_mosaic_refuses_non_8bit_rgb_chip(tmp_path, data, match):
+    """uint16 300 would wrap to 44 and floats truncate: the chip is refused, not silently cast."""
+    win = roof_windows(CORNER_ROOF)[20]
+    x, y = window_tiles(win)[0]
+    path = tmp_path / f"OAM-{x}-{y}-20.tif"
+    _write_plain_chip(path, data, x, y, 20)
+    with pytest.raises(ValueError, match=match) as err:
+        mosaic(win, {(20, x, y): path})
+    assert path.name in str(err.value)

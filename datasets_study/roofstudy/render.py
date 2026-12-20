@@ -81,21 +81,30 @@ def render_tms(template, px0, py0, size, zoom, fetcher):
 
 
 def render_raster(path, px0, py0, size, zoom):
+    """Return (rgb uint8 HxWx3, valid bool HxW) for a window of a GeoTIFF.
+
+    The raster must be 8-bit RGB: at least 3 bands, bands 1-3 uint8. Anything else raises ValueError
+    before any read, rather than being silently narrowed to uint8 (uint16 300 would wrap to 44).
+    """
     import rasterio
     from rasterio.enums import Resampling
     from rasterio.vrt import WarpedVRT
 
     transform = window_transform(px0, py0, zoom)
-    with rasterio.open(path) as src, WarpedVRT(src, crs="EPSG:3857", transform=transform, width=size,
-                                               height=size, resampling=Resampling.nearest) as vrt:
-        bands = vrt.read(indexes=[1, 2, 3])
-        valid = vrt.dataset_mask() > 0
-        if src.count >= 4:
-            valid &= vrt.read(4) > 0
+    with rasterio.open(path) as src:
+        if src.count < 3 or any(dtype != "uint8" for dtype in src.dtypes[:3]):
+            raise ValueError(f"{path}: expected 8-bit RGB (>= 3 bands, bands 1-3 uint8), "
+                             f"got {src.count} band{'s' if src.count != 1 else ''} with dtypes {list(src.dtypes)}")
+        with WarpedVRT(src, crs="EPSG:3857", transform=transform, width=size, height=size,
+                       resampling=Resampling.nearest) as vrt:
+            bands = vrt.read(indexes=[1, 2, 3])
+            valid = vrt.dataset_mask() > 0
+            if src.count >= 4:
+                valid &= vrt.read(4) > 0
     # Rasters with no nodata or mask (Nacala) report every pixel valid, even outside the image, where
     # the warp fills 0: treat pure black as missing, as render_tms does.
     valid &= bands.max(axis=0) > 0
-    rgb = np.ascontiguousarray(bands.transpose(1, 2, 0)).astype(np.uint8)
+    rgb = np.ascontiguousarray(bands.transpose(1, 2, 0))  # uint8: checked above
     rgb[~valid] = 0
     buf = io.BytesIO()
     Image.fromarray(rgb).save(buf, format="JPEG", quality=JPEG_QUALITY)

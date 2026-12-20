@@ -123,9 +123,27 @@ def chip_index(folder: Path) -> dict[tuple[int, int, int], Path]:
     return index
 
 
+def check_rgb8(src: rasterio.DatasetReader, path) -> None:
+    """Enforce the imagery contract: at least 3 bands, bands 1-3 uint8 (8-bit RGB).
+
+    Checked from metadata before any read, so 16-bit or float imagery is refused instead of being
+    silently narrowed to uint8 (uint16 300 would wrap to 44). There is no rescaling policy: convert
+    such imagery to 8-bit RGB first. Raises ValueError naming the file, its band count and dtypes.
+    """
+    if src.count < 3 or any(dtype != "uint8" for dtype in src.dtypes[:3]):
+        raise ValueError(
+            f"{path}: expected 8-bit RGB (>= 3 bands, bands 1-3 uint8), "
+            f"got {src.count} band{'s' if src.count != 1 else ''} with dtypes {list(src.dtypes)}"
+        )
+
+
 def _read_chip(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    """RGB (256, 256, 3) uint8 and valid (256, 256) bool for one chip."""
+    """RGB (256, 256, 3) uint8 and valid (256, 256) bool for one chip.
+
+    The chip must be 8-bit RGB (see check_rgb8); anything else raises ValueError.
+    """
     with rasterio.open(path) as src:
+        check_rgb8(src, path)
         rgb = src.read([1, 2, 3]).transpose(1, 2, 0)
         if all(MaskFlags.all_valid in flags for flags in src.mask_flag_enums):
             valid = rgb.any(-1)  # no mask in the file: pure black is missing imagery
@@ -135,7 +153,10 @@ def _read_chip(path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 
 def mosaic(win: Window, chips: Mapping[tuple[int, int, int], Path]) -> tuple[np.ndarray, np.ndarray]:
-    """Paste the chips under a window. Pixels outside every chip are invalid and black."""
+    """Paste the chips under a window. Pixels outside every chip are invalid and black.
+
+    Every chip must be 8-bit RGB; a chip of another dtype or with fewer than 3 bands raises ValueError.
+    """
     rgb = np.zeros((win.size, win.size, 3), np.uint8)
     valid = np.zeros((win.size, win.size), bool)
     for x, y in window_tiles(win):
