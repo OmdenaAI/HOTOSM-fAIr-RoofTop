@@ -9,7 +9,8 @@ Groups (data/class_mapping.md, decisions of 2026-12-08):
   test_ptn   Port-au-Prince (evaluation only, after its visual check)
 
 base and hot are split by z17 block (about 300 m) into train / val / test, keeping each class
-close to the target shares, so that neighbouring buildings never sit on both sides of a split.
+close to the target shares, so that neighbouring buildings never sit on both sides of a split. A block
+has one split for every source, and a roof whose crop window reaches a block of another split is dropped.
 """
 import math
 
@@ -67,15 +68,20 @@ def cap_class(df, cls="metal", cap=3000, seed=0):
     return df
 
 
-def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0):
-    """Add split (train / val / test) and split_block columns.
+def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0, min_side=24.0, scale=1.6, context=1.25):
+    """Add split (train / val / test) and split_block columns; drop roofs whose window crosses splits.
 
-    base and hot are split per dataset by XYZ block at `block_zoom` (z17 is about 300 m), so that
-    neighbouring buildings stay on one side. Blocks are assigned greedily, largest first: each goes
-    to the split it brings closest to its per-class targets (distance weighted by 1 / class size,
-    so rare classes count as much as metal). This keeps every class near the target shares even
-    when a source has few, uneven blocks. Groups other than
-    base and hot are test-only (split = "test").
+    base and hot are split by XYZ block at `block_zoom` (z17 is about 300 m), so that neighbouring
+    buildings stay on one side. A block gets one split for every dataset of base and hot, so imagery
+    of the same place from two sources never lands on both sides. Blocks holding a roof of a
+    test-only group (every group other than base and hot, split = "test") are test. The other blocks
+    are assigned greedily, largest first: each goes to the split it brings closest to its targets
+    per dataset and class (distance weighted by 1 / count, so rare classes and small sources count
+    as much as metal). This keeps every class of every source near the target shares.
+
+    A roof whose crop window (side max(min_side, scale x longest side), times `context` for the
+    context window read in training) reaches into a block of another split would share imagery
+    with that split: it is marked dropped.
     """
     from .geo import block_id
 
@@ -83,17 +89,23 @@ def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0):
     df["split"] = None
     df["split_block"] = [block_id(x, y, block_zoom) for x, y in zip(df["lon"], df["lat"])]
     live = df["drop"].isna()
-    df.loc[live & ~df["group"].isin(SPLIT_GROUPS), "split"] = "test"
+    split_live = live & df["group"].isin(SPLIT_GROUPS)
+    test_only = live & ~df["group"].isin(SPLIT_GROUPS)
+    df.loc[test_only, "split"] = "test"
     shares = {"test": test, "val": val, "train": 1 - test - val}
     rng = np.random.default_rng(seed)
-    for _, part in df[live & df["group"].isin(SPLIT_GROUPS)].groupby(["dataset", "group"]):
-        counts = pd.crosstab(part["split_block"], part["cls_final"])
+    assign = dict.fromkeys(df.loc[test_only, "split_block"], "test")
+    part = df[split_live]
+    if len(part):
+        counts = pd.crosstab(part["split_block"], [part["dataset"], part["group"], part["cls_final"]])
         total = counts.sum()
         weight = 1 / total
         filled = {s: pd.Series(0.0, index=counts.columns) for s in shares}
+        filled["test"] += counts[counts.index.isin(list(assign))].sum()
         order = counts.index[np.lexsort((rng.random(len(counts)), -counts.sum(axis=1).to_numpy()))]
-        assign = {}
         for block in order:
+            if block in assign:
+                continue
             n = counts.loc[block]
 
             def change(s):  # how much closer (negative) or further this block moves split s from its targets
@@ -104,7 +116,39 @@ def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0):
             filled[best] += n
             assign[block] = best
         df.loc[part.index, "split"] = part["split_block"].map(assign)
+
+    used = df[df["split"].notna()]
+    reach = window_blocks(used, block_zoom, min_side, scale, context)
+    crosses = [any(assign.get(b, s) != s for b in blocks) for blocks, s in zip(reach, used["split"])]
+    df.loc[used.index[crosses], "drop"] = "crop window reaches a block in another split"
     return df
+
+
+def window_blocks(df, zoom, min_side=24.0, scale=1.6, context=1.25):
+    """Per roof, the block ids at `zoom` its crop window (times `context`) touches.
+
+    Uses the geometry column when there is one, else the lon / lat point.
+    """
+    import shapely
+
+    from .geo import _TO_MERC, ORIGIN
+
+    geom = getattr(df, "geometry", None)
+    if geom is not None:
+        minx, miny, maxx, maxy = shapely.bounds(np.asarray(geom, dtype=object)).T
+    else:
+        minx = maxx = df["lon"].to_numpy(float)
+        miny = maxy = df["lat"].to_numpy(float)
+    x0, y0 = _TO_MERC.transform(minx, miny)
+    x1, y1 = _TO_MERC.transform(maxx, maxy)
+    stretch = 1.0 / np.cos(np.radians(df["lat"].to_numpy(float)))  # ground metres -> Mercator metres
+    half = np.maximum(min_side * stretch, scale * np.maximum(x1 - x0, y1 - y0)) * context / 2
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    n = 2 ** zoom
+    tx0, tx1 = (np.floor((np.stack([cx - half, cx + half]) + ORIGIN) / (2 * ORIGIN) * n)).astype(int)
+    ty0, ty1 = (np.floor((ORIGIN - np.stack([cy + half, cy - half])) / (2 * ORIGIN) * n)).astype(int)
+    return [{f"{zoom}/{x}/{y}" for x in range(a, b + 1) for y in range(c, d + 1)}
+            for a, b, c, d in zip(tx0, tx1, ty0, ty1)]
 
 
 def roof_tiles(geom, lat, zoom, min_side=24.0, scale=1.6):

@@ -68,7 +68,7 @@ def plan(args, store, ts):
     log.info("Kakuma outline filter: %d of %d outlines flagged", len(flagged), len(f))
     df = assign_groups(roofs, flagged, read_audits(store.root))
     df = cap_class(df, "metal", args.metal_cap, args.seed)
-    df = split_blocks(df, args.test_share, args.val_share, seed=args.seed)
+    df = split_blocks(df, args.test_share, args.val_share, seed=args.seed, min_side=args.min_side, scale=args.scale)
 
     live = df[df["drop"].isna()].copy()
     tiles = {}
@@ -90,7 +90,8 @@ def plan(args, store, ts):
     total = int(chips["chips"].sum())
     counts.to_csv(ts / "plan_counts.csv")
     lines = ["# Training set plan", "",
-             f"Metal capped at {args.metal_cap} per source; base and HOT split by z17 block (about 300 m) "
+             f"Metal capped at {args.metal_cap} per source; base and HOT split by z17 block (about 300 m), "
+             "one split per block for every source, roofs whose window crosses splits dropped "
              f"(test {args.test_share:.0%}, val {args.val_share:.0%}); zooms {', '.join(map(str, args.zooms))}.", "",
              "## Roofs per group, split and class", "", counts.to_markdown(), "",
              "## Roofs per group and source", "", by_source.to_markdown(), "",

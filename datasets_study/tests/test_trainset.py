@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import box
 
+from roofstudy.geo import tile_of
 from roofstudy.trainset import assign_groups, cap_class, roof_tiles, split_blocks
 
 
@@ -79,3 +80,47 @@ def test_split_with_one_dominant_block():
     assert set(df.loc[df["block"] == "big", "split"]) == {"train"}  # the big block does not swamp test
     tiles = df[df["cls_final"] == "tiles"]["split"].value_counts(normalize=True)
     assert tiles["test"] == pytest.approx(0.15, abs=0.02) and tiles["val"] == pytest.approx(0.10, abs=0.02)
+
+
+def test_split_is_one_per_block_across_datasets():
+    # Nacala and Kampala imagery over the same blocks, with different class mixes per source: a block
+    # gets one split whichever dataset a roof comes from. A block holding a test-only roof (Accra) is test.
+    rows = [(f"n:{i}", "nacala", "a", ["metal", "thatch"][i % 2], f"b{i // 10}") for i in range(400)]
+    rows += [(f"k:{i}", "oc_kam", "kam", ["metal", "tiles", "metal"][i % 3], f"b{(i * 7) % 40}") for i in range(400)]
+    rows += [(f"h:{i}", "hot", "h", "metal", f"b{i % 40}") for i in range(80)]
+    rows += [("oc_acc:x:1", "oc_acc", "acc_x", "metal", "b3")]
+    df = split_blocks(assign_groups(roofs(rows)))
+    assert df.groupby("split_block")["split"].nunique().max() == 1
+    assert set(df.loc[df["block"] == "b3", "split"]) == {"test"}
+    for dataset in ("nacala", "oc_kam"):
+        share = df.loc[df["dataset"] == dataset, "split"].value_counts(normalize=True)
+        assert share["test"] == pytest.approx(0.15, abs=0.08) and share["val"] == pytest.approx(0.10, abs=0.08)
+
+
+def test_roof_whose_window_crosses_into_another_split_is_dropped():
+    # 40 z17 blocks side by side; each holds roofs at its centre and one roof 4 m inside its east edge,
+    # whose crop and context window (at least 24 m x 1.25) reach into the next block.
+    zoom, lat = 17, 3.7
+    x0, _ = tile_of(34.0, lat, zoom)
+    m = 1 / 111_320  # about a metre in degrees near the equator
+    rows = []
+    for b in range(40):
+        west, east = [(x0 + b + k) / 2 ** zoom * 360 - 180 for k in (0, 1)]
+        for i in range(10):
+            lon = (west + east) / 2 + (i - 5) * 3 * m
+            rows.append((f"n:{b}:{i}", "nacala", "a", ["metal", "thatch"][(b + i) % 2], box(lon, lat, lon + 2 * m, lat + 2 * m)))
+        lon = east - 4 * m
+        rows.append((f"n:{b}:edge", "nacala", "a", "metal", box(lon - 3 * m, lat, lon + 3 * m, lat + 6 * m)))
+    df = pd.DataFrame(rows, columns=["roof_id", "dataset", "site", "class_raw", "geometry"])
+    df["lon"] = [g.centroid.x for g in df["geometry"]]
+    df["lat"] = [g.centroid.y for g in df["geometry"]]
+    df = split_blocks(assign_groups(df)).set_index("roof_id")
+    block_split = [df.loc[f"n:{b}:0", "split"] for b in range(40)]
+    assert len(set(block_split)) == 3
+    assert df.loc[~df.index.str.endswith("edge"), "drop"].isna().all()
+    for b in range(39):
+        edge = df.loc[f"n:{b}:edge"]
+        if block_split[b] == block_split[b + 1]:
+            assert pd.isna(edge["drop"])
+        else:
+            assert edge["drop"].startswith("crop window reaches a block in another split")
