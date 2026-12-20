@@ -1,11 +1,13 @@
 import json
+import math
 from pathlib import Path
 
 import pandas as pd
 import pytest
-from shapely.geometry import box
+from pyproj import Transformer
+from shapely.geometry import Polygon, box
 
-from roofstudy.geo import tile_of
+from roofstudy.geo import ORIGIN, TILE_SIZE, resolution, tile_of, to_mercator
 from roofstudy.trainset import (
     assign_groups,
     blocks_without_stats,
@@ -82,6 +84,59 @@ def test_roof_tiles_cover_the_roof():
     tiles19, _ = roof_tiles(box(lon, lat, lon + d, lat + d), lat, 19)
     tiles20, _ = roof_tiles(box(lon, lat, lon + d, lat + d), lat, 20)
     assert 1 <= len(tiles19) <= 4 and 1 <= len(tiles20) <= 4
+
+
+def src_context_window(geom, zoom, min_side=24.0, scale=1.6, context=1.25):
+    """fair_rooftop.window.crop_window of the context window as experiments/extract_crops.py cuts it:
+    bounds of the Mercator geometry, latitude of the lon/lat bounding-box centre, side times `context`."""
+    minx, miny, maxx, maxy = to_mercator(geom).bounds
+    lat = (geom.bounds[1] + geom.bounds[3]) / 2
+    side = max(min_side * context / math.cos(math.radians(lat)), scale * context * max(maxx - minx, maxy - miny))
+    res = resolution(zoom)
+    size = int(math.ceil(side / res))
+    px0 = int(math.floor(((minx + maxx) / 2 + ORIGIN) / res - size / 2))
+    py0 = int(math.floor((ORIGIN - (miny + maxy) / 2) / res - size / 2))
+    return px0, py0, size
+
+
+def test_roof_tiles_cover_the_context_window_across_a_tile_edge():
+    # a 2 m roof centred 210 px into a z19 tile: its crop window (24 m, about 80 px) ends inside the tile,
+    # its context window (x 1.25, about 100 px) reaches into the east neighbour, which must be exported too
+    zoom, lat = 19, -14.54
+    res = resolution(zoom)
+    tx, ty = tile_of(40.68, lat, zoom)
+    cx = (tx * TILE_SIZE + 210) * res - ORIGIN
+    cy = ORIGIN - (ty * TILE_SIZE + 128) * res
+    to_lonlat = Transformer.from_crs(3857, 4326, always_xy=True).transform
+    lon0, lat0 = to_lonlat(cx - 1, cy - 1)
+    lon1, lat1 = to_lonlat(cx + 1, cy + 1)
+    geom = box(lon0, lat0, lon1, lat1)
+    roof_lat = geom.centroid.y  # step 9 passes the centroid latitude of the roof index
+
+    base, _ = roof_tiles(geom, roof_lat, zoom, context=1.0)
+    assert base == [(tx, ty)]
+    tiles, _ = roof_tiles(geom, roof_lat, zoom)
+    assert (tx + 1, ty) in tiles
+    px0, py0, size = src_context_window(geom, zoom)
+    needed = {(x, y) for y in range(py0 // TILE_SIZE, (py0 + size - 1) // TILE_SIZE + 1)
+              for x in range(px0 // TILE_SIZE, (px0 + size - 1) // TILE_SIZE + 1)}
+    assert needed <= set(tiles)
+
+
+def test_roof_tiles_cover_the_src_context_window():
+    # the plan's latitude (centroid) differs from fair_rooftop's (bounding-box centre) for an L-shaped roof;
+    # the tile set must still cover the context window fair_rooftop cuts, wherever the roof sits on the grid
+    zoom = 20
+    m = 1 / 111_320
+    for i in range(200):
+        lon, lat = 40.68 + i * 7.3 * m, -14.54 + i * 3.1 * m
+        geom = Polygon([(lon, lat), (lon + 12 * m, lat), (lon + 12 * m, lat + 3 * m), (lon + 3 * m, lat + 3 * m),
+                        (lon + 3 * m, lat + 12 * m), (lon, lat + 12 * m)])
+        tiles, _ = roof_tiles(geom, geom.centroid.y, zoom)
+        px0, py0, size = src_context_window(geom, zoom)
+        needed = {(x, y) for y in range(py0 // TILE_SIZE, (py0 + size - 1) // TILE_SIZE + 1)
+                  for x in range(px0 // TILE_SIZE, (px0 + size - 1) // TILE_SIZE + 1)}
+        assert needed <= set(tiles), i
 
 
 def test_split_with_one_dominant_block():

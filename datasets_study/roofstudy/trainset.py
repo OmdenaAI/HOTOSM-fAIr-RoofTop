@@ -28,6 +28,9 @@ DAR_TRAIN_SCENES = ("dar_63c3f9", "dar_385a0e", "dar_24a7d8", "dar_f883a0", "dar
 BASE_SOURCES = ("nacala", "kakuma", "oc_kam", "oc_mon")
 TEST_SOURCES = {"oc_dar": "test_dar", "oc_acc": "test_acc", "oc_ptn": "test_ptn"}
 SPLIT_GROUPS = ("base", "hot")
+# Training reads a context window around each crop window: min side and scale times this. Mirrors
+# fair_rooftop.dataset.CONTEXT (not imported: the study does not depend on fair_rooftop); a test there pins it.
+CONTEXT = 1.25
 
 
 def assign_groups(roofs, kakuma_flagged=(), audit_keep=None):
@@ -72,7 +75,7 @@ def cap_class(df, cls="metal", cap=3000, seed=0):
     return df
 
 
-def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0, min_side=24.0, scale=1.6, context=1.25):
+def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0, min_side=24.0, scale=1.6, context=CONTEXT):
     """Add split (train / val / test) and split_block columns; drop roofs whose window crosses splits.
 
     base and hot are split by XYZ block at `block_zoom` (z17 is about 300 m), so that neighbouring
@@ -128,7 +131,7 @@ def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0, min_side=24.0, 
     return df
 
 
-def window_blocks(df, zoom, min_side=24.0, scale=1.6, context=1.25):
+def window_blocks(df, zoom, min_side=24.0, scale=1.6, context=CONTEXT):
     """Per roof, the block ids at `zoom` its crop window (times `context`) touches.
 
     Uses the geometry column when there is one, else the lon / lat point.
@@ -155,11 +158,17 @@ def window_blocks(df, zoom, min_side=24.0, scale=1.6, context=1.25):
             for a, b, c, d in zip(tx0, tx1, ty0, ty1)]
 
 
-def roof_tiles(geom, lat, zoom, min_side=24.0, scale=1.6):
-    """XYZ tiles (x, y) covering the roof's crop window, the same window the study used."""
-    px0, py0, size = crop_window(to_mercator(geom), lat, zoom, min_side, scale)
-    x0, y0 = px0 // TILE_SIZE, py0 // TILE_SIZE
-    x1, y1 = (px0 + size - 1) // TILE_SIZE, (py0 + size - 1) // TILE_SIZE
+def roof_tiles(geom, lat, zoom, min_side=24.0, scale=1.6, context=CONTEXT):
+    """XYZ tiles (x, y) covering the roof's context window: the crop window with min side and scale times
+    `context`, the imagery training reads (experiments/extract_crops.py). Returns (tiles, window side).
+
+    The window is padded by one pixel on each side: fair_rooftop takes the latitude of the bounding-box
+    centre, the plan passes the centroid's, and that can move the window's edges by one pixel.
+    context=1.0 gives the tiles of the crop window itself.
+    """
+    px0, py0, size = crop_window(to_mercator(geom), lat, zoom, min_side * context, scale * context)
+    x0, y0 = (px0 - 1) // TILE_SIZE, (py0 - 1) // TILE_SIZE
+    x1, y1 = (px0 + size) // TILE_SIZE, (py0 + size) // TILE_SIZE
     return [(x, y) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)], size
 
 

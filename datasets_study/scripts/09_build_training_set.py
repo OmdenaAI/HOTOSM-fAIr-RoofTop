@@ -5,8 +5,9 @@ Three stages, run in order (each is safe to re-run):
   --stage plan    Apply the class mapping and the decided rules to the step-1 roof index, cap metal,
                   split base and HOT by z17 block. Writes training_set/roofs_final.parquet,
                   plan.md (counts per group, split and class; drop reasons; chip count and size).
-  --stage export  Write the imagery chips: every 256 px XYZ tile at each zoom that a roof's crop
-                  window touches, as <group>/<split>/oam/OAM-{x}-{y}-{z}.tif (EPSG:3857 GeoTIFF,
+  --stage export  Write the imagery chips: every 256 px XYZ tile at each zoom that a roof's context
+                  window (crop window times trainset.CONTEXT, what training reads) touches, as
+                  <group>/<split>/oam/OAM-{x}-{y}-{z}.tif (EPSG:3857 GeoTIFF,
                   JPEG q90, internal nodata mask). Work is done block by block; a block is skipped on
                   re-run only if its stats file exists and every one of its chips is on disk (tiles
                   with no imagery are listed in parts/.../<block>.empty.json). Roof pixels are counted by
@@ -39,7 +40,7 @@ from tqdm.auto import tqdm
 from roofstudy.geo import TILE_SIZE, to_mercator, window_transform
 from roofstudy.store import Store, setup_logging
 from roofstudy.taxonomy import FINAL_CLASSES
-from roofstudy.trainset import (assign_groups, blocks_without_stats, cap_class, counts_table, export_units,
+from roofstudy.trainset import (CONTEXT, assign_groups, blocks_without_stats, cap_class, counts_table, export_units,
                                 human_bytes, part_path, roof_tiles, split_blocks, write_block_stats)
 
 log = logging.getLogger("training_set")
@@ -75,7 +76,9 @@ def plan(args, store, ts):
     live = df[df["drop"].isna()].copy()
     tiles = {}
     for z in args.zooms:
-        per_roof = [roof_tiles(g, lat, z, args.min_side, args.scale)[0] for g, lat in zip(live.geometry, live["lat"])]
+        # tiles of the context window (CONTEXT times the crop window) that training reads, not just the crop
+        per_roof = [roof_tiles(g, lat, z, args.min_side, args.scale, CONTEXT)[0]
+                    for g, lat in zip(live.geometry, live["lat"])]
         live[f"tiles_z{z}"] = [json.dumps(t) for t in per_roof]
         for (group, split), idx in live.groupby(["group", "split"]).groups.items():
             ts_set = {tuple(t) for i in idx for t in json.loads(live.at[i, f"tiles_z{z}"])}
@@ -330,14 +333,16 @@ def contact_sheets(done, ts, args, per_class=24, cell=200):
             geom = to_mercator(row.geometry)
             px0, py0, size = crop_window(geom, row["lat"], z, args.min_side, args.scale)
             rgb = np.zeros((size, size, 3), np.uint8)
-            for x, y in json.loads(row[f"tiles_z{z}"]):
+            for x, y in json.loads(row[f"tiles_z{z}"]):  # tiles of the context window, a superset
+                gx, gy = x * TILE_SIZE - px0, y * TILE_SIZE - py0
+                sx0, sy0, sx1, sy1 = max(gx, 0), max(gy, 0), min(gx + TILE_SIZE, size), min(gy + TILE_SIZE, size)
                 path = ts / row["group"] / row["split"] / "oam" / chip_name(z, x, y)
-                if not path.exists():  # a tile with no imagery (finish has checked the rest are on disk)
+                # skip a context tile outside the crop window, or a tile with no imagery (finish has checked
+                # the rest are on disk)
+                if sx0 >= sx1 or sy0 >= sy1 or not path.exists():
                     continue
                 with rasterio.open(path) as src:
                     tile = src.read().transpose(1, 2, 0)
-                gx, gy = x * TILE_SIZE - px0, y * TILE_SIZE - py0
-                sx0, sy0, sx1, sy1 = max(gx, 0), max(gy, 0), min(gx + TILE_SIZE, size), min(gy + TILE_SIZE, size)
                 rgb[sy0:sy1, sx0:sx1] = tile[sy0 - gy:sy1 - gy, sx0 - gx:sx1 - gx]
             crops.append((row["roof_id"], rgb, roof_mask(geom, px0, py0, size, z, subpixel(geom, z))))
         if crops:

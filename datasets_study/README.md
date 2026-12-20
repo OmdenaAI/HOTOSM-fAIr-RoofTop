@@ -111,8 +111,8 @@ rules are the decisions in `data/class_mapping.md` (2026-12-08), implemented in 
   (times 1.25, the training context) reaches a block of another split is dropped ("crop window reaches
   a block in another split"), so no imagery is shared across splits.
 - **Metal** is capped at 3,000 roofs per source and group (`--metal-cap`).
-- **Chips:** every 256 px tile at z19 and z20 that a roof's crop window (1.6 x the roof, at least
-  24 m) touches. Roofs whose imagery covers less than 90% of the roof at any zoom are dropped at the
+- **Chips:** every 256 px tile at z19 and z20 that a roof's context window touches: the crop window
+  (1.6 x the roof, at least 24 m) times 1.25, the imagery training reads around each crop. Roofs whose imagery covers less than 90% of the roof at any zoom are dropped at the
   finish stage. `labels.geojson` keeps `clean` (the step-8 verdict, where a roof was audited), so test
   scores for Dar tiles and concrete can use only the clean roofs.
 
