@@ -1,9 +1,21 @@
+import json
+from pathlib import Path
+
 import pandas as pd
 import pytest
 from shapely.geometry import box
 
 from roofstudy.geo import tile_of
-from roofstudy.trainset import assign_groups, cap_class, roof_tiles, split_blocks
+from roofstudy.trainset import (
+    assign_groups,
+    blocks_without_stats,
+    cap_class,
+    export_units,
+    part_path,
+    roof_tiles,
+    split_blocks,
+    write_block_stats,
+)
 
 
 def roofs(rows):
@@ -124,3 +136,52 @@ def test_roof_whose_window_crosses_into_another_split_is_dropped():
             assert pd.isna(edge["drop"])
         else:
             assert edge["drop"].startswith("crop window reaches a block in another split")
+
+
+def export_roofs():
+    """roofs_final-like rows: two blocks in base/train share tile (19, 1, 1); one block in base/val."""
+    return pd.DataFrame({
+        "roof_id": ["a", "b", "c"],
+        "group": ["base", "base", "base"],
+        "split": ["train", "train", "val"],
+        "block": ["17/1/1", "17/1/2", "17/9/9"],
+        "tiles_z19": [json.dumps([[1, 1], [2, 1]]), json.dumps([[1, 1], [3, 1]]), json.dumps([[1, 1]])],
+    })
+
+
+def test_export_units_one_owner_per_tile():
+    units = {(g, s, b): owned for g, s, b, owned in export_units(export_roofs(), [19])}
+    assert set(units) == {("base", "train", "17/1/1"), ("base", "train", "17/1/2"), ("base", "val", "17/9/9")}
+    assert units[("base", "train", "17/1/1")] == {(19, 1, 1): [0, 1], (19, 2, 1): [0]}
+    assert units[("base", "train", "17/1/2")] == {(19, 3, 1): [1]}
+    assert units[("base", "val", "17/9/9")] == {(19, 1, 1): [2]}
+
+
+def test_blocks_without_stats_lists_unwritten_blocks(tmp_path):
+    units = export_units(export_roofs(), [19])
+    write_block_stats(part_path(tmp_path, "base", "train", "17/1/1"), [("a", 19, 10, 10)], [])
+    # chips and .empty.json of a block that died before its stats were written do not count
+    part_path(tmp_path, "base", "val", "17/9/9").parent.mkdir(parents=True, exist_ok=True)
+    part_path(tmp_path, "base", "val", "17/9/9").with_suffix(".empty.json").write_text("[]")
+    assert blocks_without_stats(tmp_path, units) == [("base", "train", "17/1/2"), ("base", "val", "17/9/9")]
+
+
+def test_write_block_stats_is_atomic(tmp_path, monkeypatch):
+    out = part_path(tmp_path, "base", "train", "17/1/1")
+    write_block_stats(out, [("a", 19, 10, 8)], [[19, 2, 1]])
+    assert pd.read_parquet(out)["valid_px"].tolist() == [8]
+    assert json.loads(out.with_suffix(".empty.json").read_text()) == [[19, 2, 1]]
+
+    def crash(self, path, *a, **k):
+        Path(path).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", crash)
+    with pytest.raises(OSError):
+        write_block_stats(out, [("a", 19, 10, 10)], [])
+    assert pd.read_parquet(out)["valid_px"].tolist() == [8]  # the committed file is untouched
+    out.unlink()
+    with pytest.raises(OSError):
+        write_block_stats(out, [("a", 19, 10, 10)], [])
+    assert not out.exists()  # a crash never leaves a stats file that looks complete
+    assert [p.name for p in out.parent.iterdir()] == [out.with_suffix(".empty.json").name]

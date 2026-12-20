@@ -12,7 +12,11 @@ base and hot are split by z17 block (about 300 m) into train / val / test, keepi
 close to the target shares, so that neighbouring buildings never sit on both sides of a split. A block
 has one split for every source, and a roof whose crop window reaches a block of another split is dropped.
 """
+import json
 import math
+import os
+import re
+from collections import defaultdict
 
 import numpy as np
 import pandas as pd
@@ -157,6 +161,51 @@ def roof_tiles(geom, lat, zoom, min_side=24.0, scale=1.6):
     x0, y0 = px0 // TILE_SIZE, py0 // TILE_SIZE
     x1, y1 = (px0 + size - 1) // TILE_SIZE, (py0 + size - 1) // TILE_SIZE
     return [(x, y) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)], size
+
+
+def export_units(roofs, zooms):
+    """The blocks the export renders: [(group, split, block, {(z, x, y): [roof index, ...]})], each tile of a
+    group/split owned by the first block (in block order) whose roofs touch it."""
+    units = []
+    for (group, split), part in roofs.groupby(["group", "split"]):
+        owner, members = {}, defaultdict(list)
+        for i, row in part.sort_values("block").iterrows():
+            for z in zooms:
+                for x, y in json.loads(row[f"tiles_z{z}"]):
+                    owner.setdefault((z, x, y), row["block"])
+                    members[(z, x, y)].append(i)
+        per_block = defaultdict(dict)
+        for key, block in owner.items():
+            per_block[block][key] = members[key]
+        units += [(group, split, block, owned) for block, owned in per_block.items()]
+    return units
+
+
+def part_path(ts, group, split, block):
+    """A block's stats file; it is written last, so its presence marks the block as exported."""
+    return ts / "parts" / group / split / (re.sub(r"\W", "_", block) + ".parquet")
+
+
+def write_block_stats(out, rows, empty):
+    """Write a block's .empty.json, then its stats parquet (the commit marker), each to a temp name first."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _replace(out.with_suffix(".empty.json"), lambda tmp: tmp.write_text(json.dumps(empty)))
+    stats = pd.DataFrame(rows, columns=["roof_id", "zoom", "roof_px", "valid_px"])
+    _replace(out, stats.to_parquet)
+
+
+def _replace(path, write):
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def blocks_without_stats(ts, units):
+    """(group, split, block) of every planned block whose stats file is not on disk."""
+    return [(g, s, b) for g, s, b, _ in units if not part_path(ts, g, s, b).exists()]
 
 
 def counts_table(df):

@@ -12,7 +12,8 @@ Three stages, run in order (each is safe to re-run):
                   with no imagery are listed in parts/.../<block>.empty.json).
   --stage finish  Drop roofs whose imagery covers < --min-cover of the roof at any zoom, write
                   <group>/<split>/osm/labels.geojson, summary.md and one contact sheet per class.
-                  Stops if any chip a roof needs is missing from disk (re-run export to repair).
+                  Stops if any planned block has no stats file or any chip a roof needs is missing
+                  from disk (re-run export to repair).
 
 Inputs under --out (the study root on Drive): index/roofs.parquet (step 1),
 results/audit_kakuma/flags.csv (step 7), results/audit_*/keep.csv (step 8).
@@ -26,8 +27,6 @@ import glob
 import json
 import logging
 import os
-import re
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -38,7 +37,8 @@ from tqdm.auto import tqdm
 from roofstudy.geo import TILE_SIZE, to_mercator, window_transform
 from roofstudy.store import Store, setup_logging
 from roofstudy.taxonomy import FINAL_CLASSES
-from roofstudy.trainset import assign_groups, cap_class, counts_table, human_bytes, roof_tiles, split_blocks
+from roofstudy.trainset import (assign_groups, blocks_without_stats, cap_class, counts_table, export_units,
+                                human_bytes, part_path, roof_tiles, split_blocks, write_block_stats)
 
 log = logging.getLogger("training_set")
 TILE_BYTES = 27_000  # measured mean size of a 256 px JPEG q90 GeoTIFF chip (with mask), for the plan estimate
@@ -169,18 +169,7 @@ def export(args, store, ts):
 
     roofs = gpd.read_parquet(ts / "roofs_final.parquet")
     imagery = Imagery(args.cache)
-    units = []  # (group, split, block, {(z, x, y): [roof index, ...]} for the tiles this block owns)
-    for (group, split), part in roofs.groupby(["group", "split"]):
-        owner, members = {}, defaultdict(list)
-        for i, row in part.sort_values("block").iterrows():
-            for z in args.zooms:
-                for x, y in json.loads(row[f"tiles_z{z}"]):
-                    owner.setdefault((z, x, y), row["block"])
-                    members[(z, x, y)].append(i)
-        per_block = defaultdict(dict)
-        for key, block in owner.items():
-            per_block[block][key] = members[key]
-        units += [(group, split, block, owned) for block, owned in per_block.items()]
+    units = export_units(roofs, args.zooms)  # (group, split, block, {(z, x, y): [roof index, ...]})
 
     if args.redo:  # delete the chips and stats of every block with a roof from these datasets
         redo = [u for u in units if roofs.loc[[i for idx in u[3].values() for i in idx], "dataset"].isin(args.redo).any()]
@@ -226,10 +215,7 @@ def export(args, store, ts):
                 m = roof_mask(merc[i], x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, z)
                 if m.any():
                     rows.append((roofs.at[i, "roof_id"], z, int(m.sum()), int((m & valid).sum())))
-        out = part_path(ts, group, split, block)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.with_suffix(".empty.json").write_text(json.dumps(empty))
-        pd.DataFrame(rows, columns=["roof_id", "zoom", "roof_px", "valid_px"]).to_parquet(out)
+        write_block_stats(part_path(ts, group, split, block), rows, empty)
         return len(owned)
 
     errors = 0
@@ -251,10 +237,6 @@ def chip_name(z, x, y):
 def chips_on_disk(ts, group, split):
     oam = ts / group / split / "oam"
     return set(os.listdir(oam)) if oam.exists() else set()
-
-
-def part_path(ts, group, split, block):
-    return ts / "parts" / group / split / (re.sub(r"\W", "_", block) + ".parquet")
 
 
 def read_empty(ts, group, split, block):
@@ -285,6 +267,11 @@ def finish(args, store, ts):
     parts = glob.glob(str(ts / "parts" / "*" / "*" / "*.parquet"))
     if not parts:
         raise SystemExit("no exported blocks: run --stage export first")
+    unfinished = blocks_without_stats(ts, export_units(roofs, args.zooms))
+    if unfinished:
+        hit = pd.DataFrame(unfinished, columns=["group", "split", "block"]).groupby(["group", "split"]).size()
+        raise SystemExit(f"{len(unfinished):,} blocks have no stats file (export failed or was cut short before "
+                         f"committing them):\n{hit.to_string()}\nRe-run --stage export: it re-renders those blocks.")
     missing = missing_chips(roofs, ts, args.zooms)
     if missing.any():
         hit = roofs[missing > 0].groupby(["group", "split"]).size()
