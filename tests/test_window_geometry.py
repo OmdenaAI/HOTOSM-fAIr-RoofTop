@@ -1,0 +1,117 @@
+import math
+
+import pytest
+
+from fair_rooftop.window import (
+    Window,
+    bbox_center_lat,
+    bounds,
+    crop_window,
+    resolution,
+    tile_box,
+    to_mercator,
+    window_tiles,
+)
+
+
+def square(lon, lat, side_m):
+    d_lat = side_m / 111320.0 / 2
+    d_lon = side_m / (111320.0 * math.cos(math.radians(lat))) / 2
+    return [
+        [lon - d_lon, lat - d_lat],
+        [lon + d_lon, lat - d_lat],
+        [lon + d_lon, lat + d_lat],
+        [lon - d_lon, lat + d_lat],
+        [lon - d_lon, lat - d_lat],
+    ]
+
+
+def poly(lon, lat, side_m):
+    return {"type": "Polygon", "coordinates": [square(lon, lat, side_m)]}
+
+
+MULTI = {
+    "type": "MultiPolygon",
+    "coordinates": [[square(40.6851, -14.5432, 8)], [square(40.6856, -14.5432, 8)]],
+}
+
+# (geometry, lat, zoom, (px0, py0, size), tiles), from datasets_study roofstudy.geo.crop_window and
+# roofstudy.trainset.roof_tiles (min_side 24 m, scale 1.6) on 2026-12-10
+GOLDEN = {
+    "small_nairobi_z20": (
+        poly(36.8012, -1.2834, 6),
+        -1.2834,
+        20,
+        (161658611, 135174699, 161),
+        [(631478, 528026), (631479, 528026)],
+    ),
+    "small_nairobi_z19": (
+        poly(36.8012, -1.2834, 6),
+        -1.2834,
+        19,
+        (80829305, 67587349, 81),
+        [(315739, 264013)],
+    ),
+    "big_accra_z20": (
+        poly(-0.2051, 5.6037, 40),
+        5.6037,
+        20,
+        (134064578, 130032413, 431),
+        [(x, y) for y in (507939, 507940) for x in (523689, 523690, 523691)],
+    ),
+    "big_accra_z19": (
+        poly(-0.2051, 5.6037, 40),
+        5.6037,
+        19,
+        (67032289, 65016206, 216),
+        [(261844, 253969), (261845, 253969), (261844, 253970), (261845, 253970)],
+    ),
+    "mid_nacala_z20": (
+        poly(40.6851, -14.5432, 15),
+        -14.5432,
+        20,
+        (164554653, 145180196, 167),
+        [(642791, 567110), (642792, 567110)],
+    ),
+    "multi_nacala_z19": (
+        MULTI,
+        -14.5432,
+        19,
+        (82277290, 72589968, 343),
+        [(x, y) for y in (283554, 283555) for x in (321395, 321396, 321397)],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(GOLDEN))
+def test_crop_window_matches_roofstudy(name):
+    geom, lat, zoom, expected, tiles = GOLDEN[name]
+    win = crop_window(bounds(to_mercator(geom)), lat, zoom)
+    assert win == Window(*expected, zoom)
+    assert window_tiles(win) == tiles
+
+
+def test_min_side_floor():
+    win = crop_window(bounds(to_mercator(poly(10.0, 0.0, 6))), 0.0, 20)
+    assert win.size == math.ceil(24.0 / resolution(20))
+
+
+def test_multipolygon_bounds():
+    minx, miny, maxx, maxy = bounds(to_mercator(MULTI))
+    one = bounds(to_mercator({"type": "Polygon", "coordinates": MULTI["coordinates"][0]}))
+    two = bounds(to_mercator({"type": "Polygon", "coordinates": MULTI["coordinates"][1]}))
+    assert (minx, maxx) == (one[0], two[2])
+    assert maxx - minx > 50
+
+
+def test_bbox_center_lat():
+    assert bbox_center_lat(MULTI) == pytest.approx(-14.5432, abs=1e-9)
+
+
+def test_tile_box_contains_window():
+    _, lat, zoom, expected, _ = GOLDEN["big_accra_z20"]
+    win = Window(*expected, zoom)
+    px0, py0, px1, py1 = tile_box(win)
+    assert px0 <= win.px0 and py0 <= win.py0
+    assert px1 >= win.px0 + win.size and py1 >= win.py0 + win.size
+    assert px0 % 256 == py0 % 256 == px1 % 256 == py1 % 256 == 0

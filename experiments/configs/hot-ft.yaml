@@ -1,0 +1,27 @@
+# Fine-tune of the base model (base-v1 best.pt) on HOT train, early-stopped on HOT val (mean macro-F1 of z19
+# and z20 over the classes HOT val holds: no thatch). What a fAIr mapper's fine-tune does: their own roofs only.
+# Gentler than base.yaml: half the backbone learning rate, a third of the head's, 10 short epochs.
+data:
+  group: hot
+  train_split: train
+  val_split: val
+hyperparameters:
+  init_from: base-v1/best.pt   # relative to the runs folder; its SHA-256 goes to env.json
+  epochs: 10
+  batch_size: 64
+  samples_per_epoch: 4000    # HOT train has 3,396 roofs
+  backbone_lr: 1.0e-5
+  head_lr: 3.0e-4
+  layer_decay: 0.75
+  weight_decay: 0.05
+  warmup_epochs: 1
+  label_smoothing: 0.1
+  drop_path: 0.1
+  patience: 3
+  min_delta: 0.0
+  amp: true
+  seed: 42
+  workers: 4
+  pretrained: false          # weights come from init_from
+  backbone: vit_small_patch14_reg4_dinov2.lvd142m
+  val_batch_size: 128

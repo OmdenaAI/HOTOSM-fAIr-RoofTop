@@ -1,0 +1,25 @@
+# Base model: trained on base/train without HOT data, early-stopped on base/val (mean macro-F1 of z19 and
+# z20). Design doc §6. This is the checkpoint fAIr ships; mappers fine-tune from it.
+data:
+  group: base
+  train_split: train
+  val_split: val
+hyperparameters:
+  epochs: 30
+  batch_size: 64
+  samples_per_epoch: 20000   # roofs per epoch, drawn with weight 1/sqrt(class count)
+  backbone_lr: 2.0e-5        # top block; lower blocks x 0.75 per block
+  head_lr: 1.0e-3
+  layer_decay: 0.75
+  weight_decay: 0.05
+  warmup_epochs: 1
+  label_smoothing: 0.1
+  drop_path: 0.1
+  patience: 5
+  min_delta: 0.0
+  amp: true
+  seed: 42
+  workers: 4
+  pretrained: true
+  backbone: vit_small_patch14_reg4_dinov2.lvd142m
+  val_batch_size: 128
