@@ -16,7 +16,7 @@
 - `train` extra: torch == 2.11.0, timm (pinned in Task 1), onnx.
 - Experiments only: geopandas, pyyaml, pyarrow.
 
-**Spec:** `docs/superpowers/specs/2026-12-09-rooftop-model-design.md` (approved 2026-12-10). This plan covers its §9 "Sprint 6 scope". The rest gets a follow-up plan once the base run is going: `evaluate.py` in full, `eval_sets.py`, `export.py` with parity, `serve.py`, CI, fine-tune and replay.
+**Spec:** `docs/design/2026-12-09-rooftop-model-design.md` (approved 2026-12-10). This plan covers its §9 "Sprint 6 scope". The rest gets a follow-up plan once the base run is going: `evaluate.py` in full, `eval_sets.py`, `export.py` with parity, `serve.py`, CI, fine-tune and replay.
 
 ## Global Constraints
 
@@ -61,7 +61,7 @@ These are inputs the spec implies but no spec-level test covers. Each line names
 
 **Files:**
 - Create (scratchpad, not committed): `/tmp/claude-1000/s/808029731243/scratchpad/onnx_check/check.py`
-- Modify: `docs/superpowers/specs/2026-12-09-rooftop-model-design.md` §4, §8 and §10. Record the measured results and change the matching tags from [P] or [?] to [V].
+- Modify: `docs/design/2026-12-09-rooftop-model-design.md` §4, §8 and §10. Record the measured results and change the matching tags from [P] or [?] to [V].
 
 **Interfaces:**
 - Produces: the timm version to pin in Task 2; confirmation that the opset-18 export works; CPU ms per roof on 2 threads; the `num_prefix_tokens` value and the token-grid shape.
@@ -73,7 +73,7 @@ These are inputs the spec implies but no spec-level test covers. Each line names
   - times batch 1 and batch 16, taking the median of 10 runs;
   - prints the ONNX file size, `num_prefix_tokens` and the shape of `forward_features`.
 - [ ] **Step 3:** Run it. Pass: the checker passes, pooled-probability diff < 1e-4, same argmax, and the shape is `(N, 261, 384)`. If opset 18 fails, retry with `dynamo=True` and record which works.
-- [ ] **Step 4:** Write the results into the spec (§4 export line, §8 step 1, §10 CPU budget), tagged [V] with the versions used. Commit `docs/superpowers/specs/...` with the message "ONNX/CPU check: results".
+- [ ] **Step 4:** Write the results into the spec (§4 export line, §8 step 1, §10 CPU budget), tagged [V] with the versions used. Commit `docs/design/...` with the message "ONNX/CPU check: results".
 
 ### Task 2: Repo skeleton
 
@@ -398,7 +398,7 @@ These are inputs the spec implies but no spec-level test covers. Each line names
 - Consumes: the Task 8 CLI and the Task 14 CLI.
 
 - [ ] **Step 1: Write the failing test.** `test_notebook_cells_compile`: every code cell, after removing lines that start with `!` or `%`, compiles with `compile()`. A parameters cell exists and defines `RUN_ID`, `CONFIG` and `REPO_SHA`.
-- [ ] **Step 2: Write the notebook.** It follows `notebooks/datasets_study_colab.ipynb` (GITHUB_TOKEN secret, private-repo clone) and Trees' `colab_train.ipynb` (REPO_SHA, outputs on Drive). Cells:
+- [ ] **Step 2: Write the notebook.** It follows `datasets_study/notebooks/datasets_study_colab.ipynb` (GITHUB_TOKEN secret, private-repo clone) and Trees' `colab_train.ipynb` (REPO_SHA, outputs on Drive). Cells:
   1. Parameters: `RUN_ID = "base-v1"`, `CONFIG = "experiments/configs/base.yaml"`, `REPO_SHA = ""`, `WORKERS = 8`, and `TS = "/content/drive/MyDrive/fAIr-RoofTop/datasets-study/training_set"`.
   2. Mount Drive. Clone at `REPO_SHA` with the token (assert `REPO_SHA` is set). `pip install -e ".[train]" -r experiments/requirements.txt`. Print the torch, timm and GPU versions.
   3. Copy `TS/{base,hot}` to `/content/training_set` (local disk), unless it's already there.

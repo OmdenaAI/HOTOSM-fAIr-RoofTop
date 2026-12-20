@@ -8,7 +8,7 @@ This is step 2 of the class-selection plan agreed with HOT:
 3. Reduce the problem to 4 or 5 classes and group the minor ones into "other", keeping the
    classes humanitarian work needs.
 
-Run it on Colab with [`notebooks/datasets_study_colab.ipynb`](../notebooks/datasets_study_colab.ipynb).
+Run it on Colab with [`notebooks/datasets_study_colab.ipynb`](notebooks/datasets_study_colab.ipynb).
 Outputs go to Google Drive.
 
 ## Sources
