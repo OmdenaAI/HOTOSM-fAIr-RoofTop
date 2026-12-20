@@ -9,7 +9,9 @@ Three stages, run in order (each is safe to re-run):
                   window touches, as <group>/<split>/oam/OAM-{x}-{y}-{z}.tif (EPSG:3857 GeoTIFF,
                   JPEG q90, internal nodata mask). Work is done block by block; a block is skipped on
                   re-run only if its stats file exists and every one of its chips is on disk (tiles
-                  with no imagery are listed in parts/.../<block>.empty.json).
+                  with no imagery are listed in parts/.../<block>.empty.json). Roof pixels are counted by
+                  pixel-centre inclusion; a roof with no pixel centre at a zoom (subpixel) is counted with
+                  all_touched on every tile, as fair_rooftop.window.roof_mask draws it in the crop cache.
   --stage finish  Drop roofs whose imagery covers < --min-cover of the roof at any zoom, write
                   <group>/<split>/osm/labels.geojson, summary.md and one contact sheet per class.
                   Stops if any planned block has no stats file or any chip a roof needs is missing
@@ -165,7 +167,7 @@ def read_valid(path):
 
 def export(args, store, ts):
     import geopandas as gpd
-    from roofstudy.render import roof_mask
+    from roofstudy.render import roof_mask, subpixel
 
     roofs = gpd.read_parquet(ts / "roofs_final.parquet")
     imagery = Imagery(args.cache)
@@ -192,7 +194,7 @@ def export(args, store, ts):
     todo = [u for u in units if not done(u)]
     repair = sum(part_path(ts, *u[:3]).exists() for u in todo)
     log.info("%d blocks, %d left to export (%d of them had chips missing from disk)", len(units), len(todo), repair)
-    merc = {}
+    merc, touched = {}, {}
 
     def run(unit):
         group, split, block, owned = unit
@@ -212,7 +214,9 @@ def export(args, store, ts):
             for i in idx:
                 if i not in merc:
                     merc[i] = to_mercator(roofs.geometry.loc[i])
-                m = roof_mask(merc[i], x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, z)
+                if (i, z) not in touched:  # subpixel roofs use all_touched on every tile, as the crop cache does
+                    touched[(i, z)] = subpixel(merc[i], z)
+                m = roof_mask(merc[i], x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, z, touched[(i, z)])
                 if m.any():
                     rows.append((roofs.at[i, "roof_id"], z, int(m.sum()), int((m & valid).sum())))
         write_block_stats(part_path(ts, group, split, block), rows, empty)
@@ -312,7 +316,7 @@ def contact_sheets(done, ts, args, per_class=24, cell=200):
     """One sheet per class: random exported roofs of base/train, cut from the written chips."""
     import rasterio
     from roofstudy.geo import crop_window
-    from roofstudy.render import roof_mask
+    from roofstudy.render import roof_mask, subpixel
     from roofstudy.review import draw_sheets
 
     z = max(args.zooms)
@@ -335,7 +339,7 @@ def contact_sheets(done, ts, args, per_class=24, cell=200):
                 gx, gy = x * TILE_SIZE - px0, y * TILE_SIZE - py0
                 sx0, sy0, sx1, sy1 = max(gx, 0), max(gy, 0), min(gx + TILE_SIZE, size), min(gy + TILE_SIZE, size)
                 rgb[sy0:sy1, sx0:sx1] = tile[sy0 - gy:sy1 - gy, sx0 - gx:sx1 - gx]
-            crops.append((row["roof_id"], rgb, roof_mask(geom, px0, py0, size, z)))
+            crops.append((row["roof_id"], rgb, roof_mask(geom, px0, py0, size, z, subpixel(geom, z))))
         if crops:
             d = sheets / cls
             d.mkdir(exist_ok=True)
