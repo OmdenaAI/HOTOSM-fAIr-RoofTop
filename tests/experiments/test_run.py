@@ -129,6 +129,30 @@ def test_cli_finetune_with_a_missing_base_raises(toy_caches, tmp_path):
         run.main(["train", str(ft), "toy-x", "--cache", str(toy_caches), "--runs", str(tmp_path / "runs")])
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        "{group: base, train_split: train, val_split: train}",
+        "{group: base, train_split: train, val_split: ./train}",
+        "{group: base, train_split: train, val_split: alias}",  # alias -> train (symlink)
+        "{group: base, train_split: train, val_split: val, replay: base/val}",
+    ],
+)
+def test_train_refuses_validating_on_a_training_cache(toy_caches, tmp_path, data):
+    (toy_caches / "base" / "alias").symlink_to(toy_caches / "base" / "train")
+    path = tmp_path / "c.yaml"
+    replay = ", replay_fraction: 0.5" if "replay" in data else ""
+    path.write_text(
+        f"data: {data}\n"
+        "hyperparameters: {epochs: 1, samples_per_epoch: 8, batch_size: 4, val_batch_size: 8,\n"
+        f"  pretrained: false, amp: false, workers: 0, warmup_epochs: 0{replay}}}\n"
+    )
+    runs = tmp_path / "runs"
+    with pytest.raises(ValueError, match="held out"):
+        run.main(["train", str(path), "toy-x", "--cache", str(toy_caches), "--runs", str(runs)])
+    assert not (runs / "toy-x").exists()
+
+
 def test_resume_with_different_config_raises(toy_caches, tmp_path):
     runs = tmp_path / "runs"
     args = ["--cache", str(toy_caches), "--runs", str(runs)]

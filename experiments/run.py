@@ -106,6 +106,13 @@ def cmd_train(config: Path, run_id: str, cache: Path, runs: Path) -> None:
     from fair_rooftop.train import TrainConfig, train
 
     conf = load_config(config)
+    data = conf["data"]
+    train_dir = cache / data["group"] / data["train_split"]
+    val_dir = cache / data["group"] / data["val_split"]
+    replay_dir = cache / data["replay"] if data.get("replay") else None
+    for name, other in (("train", train_dir), ("replay", replay_dir)):
+        if other is not None and other.resolve() == val_dir.resolve():
+            raise ValueError(f"val cache {val_dir} is the {name} cache; validation must be held out")
     cfg = TrainConfig.from_dict(conf["hyperparameters"])
     env = env_info()
     if cfg.init_from:
@@ -122,10 +129,9 @@ def cmd_train(config: Path, run_id: str, cache: Path, runs: Path) -> None:
         raise ValueError(f"{out} was started with a different config; use a new run id")
     saved.write_text(json.dumps(conf, indent=2))
     (out / "env.json").write_text(json.dumps(env, indent=2))
-    data = conf["data"]
-    train_cache = RoofCache.open(cache / data["group"] / data["train_split"])
-    val_cache = RoofCache.open(cache / data["group"] / data["val_split"])
-    replay_cache = RoofCache.open(cache / data["replay"]) if data.get("replay") else None
+    train_cache = RoofCache.open(train_dir)
+    val_cache = RoofCache.open(val_dir)
+    replay_cache = RoofCache.open(replay_dir) if replay_dir else None
     log.info("train %d roofs, val %d roofs -> %s", train_cache.n_roofs, val_cache.n_roofs, out)
     if replay_cache is not None:
         log.info(

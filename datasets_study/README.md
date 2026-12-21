@@ -104,12 +104,15 @@ rules are the decisions in `data/class_mapping.md` (2026-12-08), implemented in 
   step-8 filter-kept roofs of five Dar scenes (63c3f9, 385a0e, 24a7d8, f883a0, 0a4c40; their other
   roofs are not used). `hot` = HOT's guru set, kept apart for the fine-tuning experiment.
   `test_dar` (the other Dar scenes), `test_acc` and `test_ptn` are test-only.
-- **Splits:** `base` and `hot` are split per source by z17 block (about 300 m) into train / val / test
-  (75 / 10 / 15 % of every class; blocks are assigned largest first to the split that brings the
-  class shares closest to target), so neighbouring buildings never sit on both sides.
+- **Splits:** `base` and `hot` are split by z17 block (about 300 m) into train / val / test
+  (75 / 10 / 15 % of every class of every source; blocks are assigned largest first to the split that
+  brings the shares closest to target), so neighbouring buildings never sit on both sides. A block has
+  one split for every source, and blocks holding a test-only roof are test. A roof whose crop window
+  (times 1.25, the training context) reaches a block of another split is dropped ("crop window reaches
+  a block in another split"), so no imagery is shared across splits.
 - **Metal** is capped at 3,000 roofs per source and group (`--metal-cap`).
-- **Chips:** every 256 px tile at z19 and z20 that a roof's crop window (1.6 x the roof, at least
-  24 m) touches. Roofs whose imagery covers less than 90% of the roof at any zoom are dropped at the
+- **Chips:** every 256 px tile at z19 and z20 that a roof's context window touches: the crop window
+  (1.6 x the roof, at least 24 m) times 1.25, the imagery training reads around each crop. Roofs whose imagery covers less than 90% of the roof at any zoom are dropped at the
   finish stage. `labels.geojson` keeps `clean` (the step-8 verdict, where a roof was audited), so test
   scores for Dar tiles and concrete can use only the clean roofs.
 

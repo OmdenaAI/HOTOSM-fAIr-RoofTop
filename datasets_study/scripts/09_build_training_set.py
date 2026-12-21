@@ -5,14 +5,18 @@ Three stages, run in order (each is safe to re-run):
   --stage plan    Apply the class mapping and the decided rules to the step-1 roof index, cap metal,
                   split base and HOT by z17 block. Writes training_set/roofs_final.parquet,
                   plan.md (counts per group, split and class; drop reasons; chip count and size).
-  --stage export  Write the imagery chips: every 256 px XYZ tile at each zoom that a roof's crop
-                  window touches, as <group>/<split>/oam/OAM-{x}-{y}-{z}.tif (EPSG:3857 GeoTIFF,
+  --stage export  Write the imagery chips: every 256 px XYZ tile at each zoom that a roof's context
+                  window (crop window times trainset.CONTEXT, what training reads) touches, as
+                  <group>/<split>/oam/OAM-{x}-{y}-{z}.tif (EPSG:3857 GeoTIFF,
                   JPEG q90, internal nodata mask). Work is done block by block; a block is skipped on
                   re-run only if its stats file exists and every one of its chips is on disk (tiles
-                  with no imagery are listed in parts/.../<block>.empty.json).
+                  with no imagery are listed in parts/.../<block>.empty.json). Roof pixels are counted by
+                  pixel-centre inclusion; a roof with no pixel centre at a zoom (subpixel) is counted with
+                  all_touched on every tile, as fair_rooftop.window.roof_mask draws it in the crop cache.
   --stage finish  Drop roofs whose imagery covers < --min-cover of the roof at any zoom, write
                   <group>/<split>/osm/labels.geojson, summary.md and one contact sheet per class.
-                  Stops if any chip a roof needs is missing from disk (re-run export to repair).
+                  Stops if any planned block has no stats file or any chip a roof needs is missing
+                  from disk (re-run export to repair).
 
 Inputs under --out (the study root on Drive): index/roofs.parquet (step 1),
 results/audit_kakuma/flags.csv (step 7), results/audit_*/keep.csv (step 8).
@@ -26,8 +30,6 @@ import glob
 import json
 import logging
 import os
-import re
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -38,7 +40,8 @@ from tqdm.auto import tqdm
 from roofstudy.geo import TILE_SIZE, to_mercator, window_transform
 from roofstudy.store import Store, setup_logging
 from roofstudy.taxonomy import FINAL_CLASSES
-from roofstudy.trainset import assign_groups, cap_class, counts_table, human_bytes, roof_tiles, split_blocks
+from roofstudy.trainset import (CONTEXT, assign_groups, blocks_without_stats, cap_class, counts_table, export_units,
+                                human_bytes, part_path, roof_tiles, split_blocks, write_block_stats)
 
 log = logging.getLogger("training_set")
 TILE_BYTES = 27_000  # measured mean size of a 256 px JPEG q90 GeoTIFF chip (with mask), for the plan estimate
@@ -68,12 +71,14 @@ def plan(args, store, ts):
     log.info("Kakuma outline filter: %d of %d outlines flagged", len(flagged), len(f))
     df = assign_groups(roofs, flagged, read_audits(store.root))
     df = cap_class(df, "metal", args.metal_cap, args.seed)
-    df = split_blocks(df, args.test_share, args.val_share, seed=args.seed)
+    df = split_blocks(df, args.test_share, args.val_share, seed=args.seed, min_side=args.min_side, scale=args.scale)
 
     live = df[df["drop"].isna()].copy()
     tiles = {}
     for z in args.zooms:
-        per_roof = [roof_tiles(g, lat, z, args.min_side, args.scale)[0] for g, lat in zip(live.geometry, live["lat"])]
+        # tiles of the context window (CONTEXT times the crop window) that training reads, not just the crop
+        per_roof = [roof_tiles(g, lat, z, args.min_side, args.scale, CONTEXT)[0]
+                    for g, lat in zip(live.geometry, live["lat"])]
         live[f"tiles_z{z}"] = [json.dumps(t) for t in per_roof]
         for (group, split), idx in live.groupby(["group", "split"]).groups.items():
             ts_set = {tuple(t) for i in idx for t in json.loads(live.at[i, f"tiles_z{z}"])}
@@ -90,7 +95,8 @@ def plan(args, store, ts):
     total = int(chips["chips"].sum())
     counts.to_csv(ts / "plan_counts.csv")
     lines = ["# Training set plan", "",
-             f"Metal capped at {args.metal_cap} per source; base and HOT split by z17 block (about 300 m) "
+             f"Metal capped at {args.metal_cap} per source; base and HOT split by z17 block (about 300 m), "
+             "one split per block for every source, roofs whose window crosses splits dropped "
              f"(test {args.test_share:.0%}, val {args.val_share:.0%}); zooms {', '.join(map(str, args.zooms))}.", "",
              "## Roofs per group, split and class", "", counts.to_markdown(), "",
              "## Roofs per group and source", "", by_source.to_markdown(), "",
@@ -164,22 +170,11 @@ def read_valid(path):
 
 def export(args, store, ts):
     import geopandas as gpd
-    from roofstudy.render import roof_mask
+    from roofstudy.render import roof_mask, subpixel
 
     roofs = gpd.read_parquet(ts / "roofs_final.parquet")
     imagery = Imagery(args.cache)
-    units = []  # (group, split, block, {(z, x, y): [roof index, ...]} for the tiles this block owns)
-    for (group, split), part in roofs.groupby(["group", "split"]):
-        owner, members = {}, defaultdict(list)
-        for i, row in part.sort_values("block").iterrows():
-            for z in args.zooms:
-                for x, y in json.loads(row[f"tiles_z{z}"]):
-                    owner.setdefault((z, x, y), row["block"])
-                    members[(z, x, y)].append(i)
-        per_block = defaultdict(dict)
-        for key, block in owner.items():
-            per_block[block][key] = members[key]
-        units += [(group, split, block, owned) for block, owned in per_block.items()]
+    units = export_units(roofs, args.zooms)  # (group, split, block, {(z, x, y): [roof index, ...]})
 
     if args.redo:  # delete the chips and stats of every block with a roof from these datasets
         redo = [u for u in units if roofs.loc[[i for idx in u[3].values() for i in idx], "dataset"].isin(args.redo).any()]
@@ -202,7 +197,7 @@ def export(args, store, ts):
     todo = [u for u in units if not done(u)]
     repair = sum(part_path(ts, *u[:3]).exists() for u in todo)
     log.info("%d blocks, %d left to export (%d of them had chips missing from disk)", len(units), len(todo), repair)
-    merc = {}
+    merc, touched = {}, {}
 
     def run(unit):
         group, split, block, owned = unit
@@ -222,13 +217,12 @@ def export(args, store, ts):
             for i in idx:
                 if i not in merc:
                     merc[i] = to_mercator(roofs.geometry.loc[i])
-                m = roof_mask(merc[i], x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, z)
+                if (i, z) not in touched:  # subpixel roofs use all_touched on every tile, as the crop cache does
+                    touched[(i, z)] = subpixel(merc[i], z)
+                m = roof_mask(merc[i], x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, z, touched[(i, z)])
                 if m.any():
                     rows.append((roofs.at[i, "roof_id"], z, int(m.sum()), int((m & valid).sum())))
-        out = part_path(ts, group, split, block)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.with_suffix(".empty.json").write_text(json.dumps(empty))
-        pd.DataFrame(rows, columns=["roof_id", "zoom", "roof_px", "valid_px"]).to_parquet(out)
+        write_block_stats(part_path(ts, group, split, block), rows, empty)
         return len(owned)
 
     errors = 0
@@ -250,10 +244,6 @@ def chip_name(z, x, y):
 def chips_on_disk(ts, group, split):
     oam = ts / group / split / "oam"
     return set(os.listdir(oam)) if oam.exists() else set()
-
-
-def part_path(ts, group, split, block):
-    return ts / "parts" / group / split / (re.sub(r"\W", "_", block) + ".parquet")
 
 
 def read_empty(ts, group, split, block):
@@ -284,6 +274,11 @@ def finish(args, store, ts):
     parts = glob.glob(str(ts / "parts" / "*" / "*" / "*.parquet"))
     if not parts:
         raise SystemExit("no exported blocks: run --stage export first")
+    unfinished = blocks_without_stats(ts, export_units(roofs, args.zooms))
+    if unfinished:
+        hit = pd.DataFrame(unfinished, columns=["group", "split", "block"]).groupby(["group", "split"]).size()
+        raise SystemExit(f"{len(unfinished):,} blocks have no stats file (export failed or was cut short before "
+                         f"committing them):\n{hit.to_string()}\nRe-run --stage export: it re-renders those blocks.")
     missing = missing_chips(roofs, ts, args.zooms)
     if missing.any():
         hit = roofs[missing > 0].groupby(["group", "split"]).size()
@@ -324,7 +319,7 @@ def contact_sheets(done, ts, args, per_class=24, cell=200):
     """One sheet per class: random exported roofs of base/train, cut from the written chips."""
     import rasterio
     from roofstudy.geo import crop_window
-    from roofstudy.render import roof_mask
+    from roofstudy.render import roof_mask, subpixel
     from roofstudy.review import draw_sheets
 
     z = max(args.zooms)
@@ -338,16 +333,18 @@ def contact_sheets(done, ts, args, per_class=24, cell=200):
             geom = to_mercator(row.geometry)
             px0, py0, size = crop_window(geom, row["lat"], z, args.min_side, args.scale)
             rgb = np.zeros((size, size, 3), np.uint8)
-            for x, y in json.loads(row[f"tiles_z{z}"]):
+            for x, y in json.loads(row[f"tiles_z{z}"]):  # tiles of the context window, a superset
+                gx, gy = x * TILE_SIZE - px0, y * TILE_SIZE - py0
+                sx0, sy0, sx1, sy1 = max(gx, 0), max(gy, 0), min(gx + TILE_SIZE, size), min(gy + TILE_SIZE, size)
                 path = ts / row["group"] / row["split"] / "oam" / chip_name(z, x, y)
-                if not path.exists():  # a tile with no imagery (finish has checked the rest are on disk)
+                # skip a context tile outside the crop window, or a tile with no imagery (finish has checked
+                # the rest are on disk)
+                if sx0 >= sx1 or sy0 >= sy1 or not path.exists():
                     continue
                 with rasterio.open(path) as src:
                     tile = src.read().transpose(1, 2, 0)
-                gx, gy = x * TILE_SIZE - px0, y * TILE_SIZE - py0
-                sx0, sy0, sx1, sy1 = max(gx, 0), max(gy, 0), min(gx + TILE_SIZE, size), min(gy + TILE_SIZE, size)
                 rgb[sy0:sy1, sx0:sx1] = tile[sy0 - gy:sy1 - gy, sx0 - gx:sx1 - gx]
-            crops.append((row["roof_id"], rgb, roof_mask(geom, px0, py0, size, z)))
+            crops.append((row["roof_id"], rgb, roof_mask(geom, px0, py0, size, z, subpixel(geom, z))))
         if crops:
             d = sheets / cls
             d.mkdir(exist_ok=True)

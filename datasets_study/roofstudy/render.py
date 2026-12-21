@@ -8,6 +8,7 @@
 import hashlib
 import io
 import json
+import math
 import threading
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from PIL import Image
 from rasterio import features as rio_features
 from requests.adapters import HTTPAdapter, Retry
 
-from .geo import TILE_SIZE, crop_window, to_mercator, window_transform
+from .geo import ORIGIN, TILE_SIZE, crop_window, resolution, to_mercator, window_transform
 
 JPEG_QUALITY = 85
 _local = threading.local()
@@ -81,21 +82,30 @@ def render_tms(template, px0, py0, size, zoom, fetcher):
 
 
 def render_raster(path, px0, py0, size, zoom):
+    """Return (rgb uint8 HxWx3, valid bool HxW) for a window of a GeoTIFF.
+
+    The raster must be 8-bit RGB: at least 3 bands, bands 1-3 uint8. Anything else raises ValueError
+    before any read, rather than being silently narrowed to uint8 (uint16 300 would wrap to 44).
+    """
     import rasterio
     from rasterio.enums import Resampling
     from rasterio.vrt import WarpedVRT
 
     transform = window_transform(px0, py0, zoom)
-    with rasterio.open(path) as src, WarpedVRT(src, crs="EPSG:3857", transform=transform, width=size,
-                                               height=size, resampling=Resampling.nearest) as vrt:
-        bands = vrt.read(indexes=[1, 2, 3])
-        valid = vrt.dataset_mask() > 0
-        if src.count >= 4:
-            valid &= vrt.read(4) > 0
+    with rasterio.open(path) as src:
+        if src.count < 3 or any(dtype != "uint8" for dtype in src.dtypes[:3]):
+            raise ValueError(f"{path}: expected 8-bit RGB (>= 3 bands, bands 1-3 uint8), "
+                             f"got {src.count} band{'s' if src.count != 1 else ''} with dtypes {list(src.dtypes)}")
+        with WarpedVRT(src, crs="EPSG:3857", transform=transform, width=size, height=size,
+                       resampling=Resampling.nearest) as vrt:
+            bands = vrt.read(indexes=[1, 2, 3])
+            valid = vrt.dataset_mask() > 0
+            if src.count >= 4:
+                valid &= vrt.read(4) > 0
     # Rasters with no nodata or mask (Nacala) report every pixel valid, even outside the image, where
     # the warp fills 0: treat pure black as missing, as render_tms does.
     valid &= bands.max(axis=0) > 0
-    rgb = np.ascontiguousarray(bands.transpose(1, 2, 0)).astype(np.uint8)
+    rgb = np.ascontiguousarray(bands.transpose(1, 2, 0))  # uint8: checked above
     rgb[~valid] = 0
     buf = io.BytesIO()
     Image.fromarray(rgb).save(buf, format="JPEG", quality=JPEG_QUALITY)
@@ -103,10 +113,27 @@ def render_raster(path, px0, py0, size, zoom):
     return rgb, valid
 
 
-def roof_mask(geom_merc, px0, py0, size, zoom):
+def roof_mask(geom_merc, px0, py0, size, zoom, all_touched=False):
+    """The roof drawn on a window: pixel-centre inclusion, or every touched pixel with `all_touched`."""
     transform = window_transform(px0, py0, zoom)
     return rio_features.rasterize([(geom_merc, 1)], out_shape=(size, size), transform=transform,
-                                  fill=0, all_touched=False, dtype=np.uint8).astype(bool)
+                                  fill=0, all_touched=all_touched, dtype=np.uint8).astype(bool)
+
+
+def subpixel(geom_merc, zoom):
+    """True if no pixel centre of the `zoom` grid falls inside the roof: such a roof is drawn with all_touched.
+
+    Decided on the whole roof (its bounding pixel window), never per tile, so a normal roof's centre-less
+    sliver on a neighbouring tile stays empty. Mirrors fair_rooftop.window.roof_mask, which falls back to
+    all_touched when centre inclusion leaves its crop window (which holds the whole roof) empty.
+    """
+    res = resolution(zoom)
+    minx, miny, maxx, maxy = geom_merc.bounds
+    px0, py0 = math.floor((minx + ORIGIN) / res), math.floor((ORIGIN - maxy) / res)
+    px1, py1 = math.ceil((maxx + ORIGIN) / res), math.ceil((ORIGIN - miny) / res)
+    shape = (max(py1 - py0, 1), max(px1 - px0, 1))
+    return not rio_features.rasterize([(geom_merc, 1)], out_shape=shape, transform=window_transform(px0, py0, zoom),
+                                      fill=0, all_touched=False, dtype=np.uint8).any()
 
 
 def render_roof(row, zoom, fetcher, nacala, min_side=24.0, scale=1.6, max_px=768, min_valid=0.9):

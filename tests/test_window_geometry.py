@@ -2,6 +2,7 @@ import math
 
 import pytest
 
+from fair_rooftop.dataset import CONTEXT
 from fair_rooftop.window import (
     Window,
     bbox_center_lat,
@@ -35,8 +36,8 @@ MULTI = {
     "coordinates": [[square(40.6851, -14.5432, 8)], [square(40.6856, -14.5432, 8)]],
 }
 
-# (geometry, lat, zoom, (px0, py0, size), tiles), from datasets_study roofstudy.geo.crop_window and
-# roofstudy.trainset.roof_tiles (min_side 24 m, scale 1.6) on 2026-12-10
+# (geometry, lat, zoom, (px0, py0, size), tiles), from datasets_study roofstudy.geo.crop_window and the tiles
+# of that crop window (min_side 24 m, scale 1.6) on 2026-12-10
 GOLDEN = {
     "small_nairobi_z20": (
         poly(36.8012, -1.2834, 6),
@@ -115,3 +116,10 @@ def test_tile_box_contains_window():
     assert px0 <= win.px0 and py0 <= win.py0
     assert px1 >= win.px0 + win.size and py1 >= win.py0 + win.size
     assert px0 % 256 == py0 % 256 == px1 % 256 == py1 % 256 == 0
+
+
+def test_context_matches_the_exported_tiles():
+    # datasets_study roofstudy.trainset.CONTEXT = 1.25 sizes the window whose tiles step 9 exports and the
+    # split footprint; the crop cache reads a window CONTEXT times the crop window. A larger CONTEXT here
+    # would read tiles that were never exported (mosaic fills them black): change both and re-export.
+    assert CONTEXT == 1.25
