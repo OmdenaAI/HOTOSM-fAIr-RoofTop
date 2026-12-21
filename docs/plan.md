@@ -75,7 +75,7 @@ About 36,000 chips (~0.9 GB). Final counts follow the last export run.
 
 ## Model (proposed)
 
-**Choice: DINOv2 ViT-S/14 with registers** (timm `vit_small_patch14_reg4_dinov2`, Apache-2.0, 22 M parameters), fully fine-tuned. A linear head reads the image token and the image features under the roof mask. The engineering design is in `docs/superpowers/specs/2026-12-09-rooftop-model-design.md`.
+**Choice: DINOv2 ViT-S/14 with registers** (timm `vit_small_patch14_reg4_dinov2`, Apache-2.0, 22 M parameters), fully fine-tuned. A linear head reads the image token and the image features under the roof mask. The engineering design is in `docs/design/2026-12-09-rooftop-model-design.md`.
 
 ### Candidates
 
