@@ -33,12 +33,13 @@ def test_unknown_top_key_raises(tmp_path):
 CONFIGS = BASE.parent
 
 
-def test_finetune_configs_start_from_base_v1():
-    ft = run.load_config(CONFIGS / "hot-ft.yaml")
-    rp = run.load_config(CONFIGS / "hot-ft-replay.yaml")
+@pytest.mark.parametrize("suffix, base", [("", "base-v1"), ("-v2", "base-v2")])
+def test_finetune_configs_start_from_their_base_run(suffix, base):
+    ft = run.load_config(CONFIGS / f"hot-ft{suffix}.yaml")
+    rp = run.load_config(CONFIGS / f"hot-ft-replay{suffix}.yaml")
     for conf in (ft, rp):
         assert conf["data"]["group"] == "hot"
-        assert conf["hyperparameters"]["init_from"] == "base-v1/best.pt"
+        assert conf["hyperparameters"]["init_from"] == f"{base}/best.pt"
         TrainConfig.from_dict(conf["hyperparameters"])
     assert "replay" not in ft["data"] and TrainConfig.from_dict(ft["hyperparameters"]).replay_fraction == 0
     assert rp["data"]["replay"] == "base/train" and rp["hyperparameters"]["replay_fraction"] == 0.25

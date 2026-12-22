@@ -105,7 +105,9 @@ out of the judged shares and the filter fit: they never reach training, and empt
 otherwise set the cut. The first run (zoom 20, seed 0) was judged by Claude from the review sheets
 (labels thatch / sheeting / metal / empty / unclear), not by a person; the labels are in
 `labels/kakuma_thatch_review_labels.csv` and `labels/kakuma_sheeting_review_labels.csv`. Copy them into
-the audit folders to reuse them. Results on roofs that pass step 7:
+the audit folders to reuse them. The filters they gave are in `labels/kakuma_thatch_keep.csv` and
+`labels/kakuma_sheeting_keep.csv`: copy each to `results/audit_kakuma_<class>/keep.csv` before step 9 to
+skip step 8. Results on roofs that pass step 7:
 
 - [V] **Thatch:** 79 of 136 judged roofs (58%) are thatch, 40 are sheeting. The filter separates them
   only moderately (AUC 0.75) and no cut reaches 90%, so thatch runs with `--precision 0.8`: about 233
