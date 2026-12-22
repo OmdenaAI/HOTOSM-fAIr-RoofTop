@@ -82,13 +82,17 @@ def pick_cut(p, y, precision):
     return None
 
 
-def summarise(out_dir, roofs, cls, precision):
+def summarise(out_dir, roofs, cls, precision, flagged=frozenset()):
+    """flagged: roof_ids the step-7 outline filter drops. They never reach training, so judged roofs among
+    them are left out of the shares and the filter fit: the cut is set on the roofs step 9 can use."""
     from sklearn.metrics import roc_auc_score
 
     path = out_dir / "review_labels.csv"
     raw = pd.read_csv(path, dtype=str, keep_default_na=False)
     raw["label"] = raw["label"].str.strip().str.lower()
     lab = raw[raw["label"] != ""]
+    n_flagged = int(lab["roof_id"].isin(flagged).sum())
+    lab = lab[~lab["roof_id"].isin(flagged)]
     data = np.load(out_dir / "embeddings.npz")
     ids, X = data["ids"], data["emb"]
     pos = {r: i for i, r in enumerate(ids)}
@@ -105,7 +109,8 @@ def summarise(out_dir, roofs, cls, precision):
             "roof_id column as written, and make sure the file on Drive is saved. The filter needs judged "
             f"roofs that are {cls} and roofs that are not.")
     lines = [f"# Is it really {cls}? {roofs['dataset'].iloc[0]}, {len(roofs)} roofs labelled {cls}", "",
-             f"{n} random roofs judged by eye.", "", "| Judged as | Roofs | Share | 95% interval |",
+             f"{n} random roofs judged by eye"
+             + (f" ({n_flagged} more judged roofs are step-7 flagged and left out)." if n_flagged else "."), "", "| Judged as | Roofs | Share | 95% interval |",
              "|---|--:|--:|--:|"]
     for label, k in lab["label"].value_counts().items():
         lo, hi = wilson(k, n)
@@ -171,7 +176,13 @@ def main():
     roofs = roofs[(roofs["dataset"] == args.dataset) & (roofs["cls"] == args.cls)]
     out_dir = store._dir("results", f"audit_{args.dataset}_{args.cls}")
     if args.summarise:
-        summarise(out_dir, roofs, args.cls, args.precision)
+        flags_path = store.root / "results" / f"audit_{args.dataset}" / "flags.csv"
+        flagged = frozenset()
+        if flags_path.exists():  # step-7 outline flags of this dataset
+            f = pd.read_csv(flags_path)
+            flagged = frozenset(f.loc[f["flag"].astype(str) == "True", "roof_id"].astype(str))
+            log.info("leaving out %d step-7 flagged roofs (%s)", len(flagged), flags_path)
+        summarise(out_dir, roofs, args.cls, args.precision, flagged)
         return
 
     todo = roofs.sample(frac=1, random_state=args.seed)

@@ -37,6 +37,7 @@ request. Merged branches are kept, not deleted, as a record.
 | `training-set` | Training-set build (steps 9-10) | Finished, merged into `dev` |
 | `model` | Model v1: DINOv2 ViT-S/14, base run, evaluation, fine-tuning | Finished, merged into `dev` |
 | `bug-fixes` | BUG-23 to BUG-28 (step-9 export and training checks) | Open pull request |
+| `datasets_study_vol2` | Kakuma thatch/sheeting label review (step 8) and step-9 drop of review rejects | In progress |
 
 New branches start from `dev` and are named by kind:
 

@@ -65,6 +65,7 @@ python scripts/05_analyze.py --out ./out --zoom 19
 python scripts/06_contact_sheets.py --out ./out --zoom 19
 python scripts/07_audit_outlines.py --out ./out --cache ./cache --dataset kakuma   # then label, then --summarise
 python scripts/08_audit_class.py --out ./out --cache ./cache --dataset oc_dar --cls tiles   # then label, then --summarise
+python scripts/08_audit_class.py --out ./out --cache ./cache --dataset kakuma --cls thatch   # and --cls sheeting
 python scripts/09_build_training_set.py --out ./out --stage plan      # then --stage export, then --stage finish
 python -m pytest tests                                                  # class mapping and split rules
 ```
@@ -92,6 +93,33 @@ embeddings (cross-validated by z16 block), cuts it where the kept roofs reach `-
 (default 90% really `--cls`), and writes `keep.csv` with a probability and a keep flag per roof.
 Judged roofs keep the reviewer's verdict.
 
+**Kakuma thatch and sheeting (2026-12-21).** base-v1 predicted about 40% of Kakuma's test thatch as
+sheeting, and on contact sheets most of those roofs look like smooth white or grey plastic domes, not
+textured thatch: the OSM tag (2024) often names what is under a plastic cover, or what the hut was
+before. Both classes are audited (`--dataset kakuma --cls thatch`, `--cls sheeting`) with one rule:
+**a roof is the material seen from above** (plastic over thatch is sheeting), since that is all the
+model sees.
+
+When the dataset has step-7 outline flags (`results/audit_<dataset>/flags.csv`), flagged roofs are left
+out of the judged shares and the filter fit: they never reach training, and empty outlines would
+otherwise set the cut. The first run (zoom 20, seed 0) was judged by Claude from the review sheets
+(labels thatch / sheeting / metal / empty / unclear), not by a person; the labels are in
+`labels/kakuma_thatch_review_labels.csv` and `labels/kakuma_sheeting_review_labels.csv`. Copy them into
+the audit folders to reuse them. Results on roofs that pass step 7:
+
+- [V] **Thatch:** 79 of 136 judged roofs (58%) are thatch, 40 are sheeting. The filter separates them
+  only moderately (AUC 0.75) and no cut reaches 90%, so thatch runs with `--precision 0.8`: about 233
+  of 1,049 roofs kept, 80% thatch. Kakuma thatch is a small share of all thatch (Nacala has most).
+- [V] **Sheeting:** 107 of 124 judged roofs (86%) are sheeting; the filter is sharp (AUC 0.98) and the
+  default 90% cut keeps about 885 of 996 with no judged sheeting lost.
+
+```
+python scripts/08_audit_class.py --out ./out --cache ./cache --dataset kakuma --cls thatch      # then label
+python scripts/08_audit_class.py --out ./out --dataset kakuma --cls thatch --summarise --precision 0.8
+python scripts/08_audit_class.py --out ./out --cache ./cache --dataset kakuma --cls sheeting    # then label
+python scripts/08_audit_class.py --out ./out --dataset kakuma --cls sheeting --summarise
+```
+
 ## Training set (`09_build_training_set.py`)
 
 Builds the training set in fAIr's dataset layout (RGB GeoTIFF chips `OAM-{x}-{y}-{z}.tif` in `oam/`,
@@ -115,6 +143,9 @@ rules are the decisions in `data/class_mapping.md` (2026-12-08), implemented in 
   (1.6 x the roof, at least 24 m) times 1.25, the imagery training reads around each crop. Roofs whose imagery covers less than 90% of the roof at any zoom are dropped at the
   finish stage. `labels.geojson` keeps `clean` (the step-8 verdict, where a roof was audited), so test
   scores for Dar tiles and concrete can use only the clean roofs.
+- **Step-8 rejects** (`clean` is False) are dropped from train and val ("rejected by the class review
+  (step 8)"), so training and early stopping see only labels the review kept. Test keeps them with
+  `clean` = False, so evaluation can score all roofs and the checked subset.
 
 Run `--stage plan` first and read `training_set/plan.md` (roofs and chips per group and split, Drive
 size), then `--stage export` (long; resumes by block and re-renders any chip missing from Drive; `--redo nacala` deletes and re-renders every block with a roof from that dataset), then `--stage finish`.
@@ -144,6 +175,7 @@ schemas, 30 chips, 1.1 MB, and every label maps to a model class with `adapt_fea
   features/             z19_handcrafted.parquet, z19_dino.npz, ...
   results/z19, z20      summary.md, <feature set>/*.png|csv, ks_*.csv, contact_sheets/
   results/audit_kakuma  scores.csv, review_NN.jpg, review_ids.csv, review_labels.csv, summary.md
+  results/audit_kakuma_thatch, audit_kakuma_sheeting  as audit_oc_dar_tiles
   results/audit_oc_dar_tiles  embeddings.npz, review_NN.jpg, review_ids.csv, review_labels.csv, summary.md, keep.csv
   training_set/         roofs_final.parquet, plan.md, summary.md, contact_sheets/<class>/, parts/ (export progress)
   training_set/<group>/<split>/oam/OAM-{x}-{y}-{z}.tif, .../osm/labels.geojson

@@ -131,6 +131,18 @@ def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0, min_side=24.0, 
     return df
 
 
+def drop_rejected(df, splits=("train", "val")):
+    """Drop the roofs a step-8 class review rejected (clean is False) from `splits`.
+
+    Training and early stopping see only labels the review kept. Test keeps every roof with its clean
+    flag, so evaluation reports all roofs and the checked subset side by side. Run after split_blocks.
+    """
+    df = df.copy()
+    rejected = df["drop"].isna() & df["split"].isin(splits) & df["clean"].eq(False).fillna(False).astype(bool)
+    df.loc[rejected, "drop"] = "rejected by the class review (step 8)"
+    return df
+
+
 def window_blocks(df, zoom, min_side=24.0, scale=1.6, context=CONTEXT):
     """Per roof, the block ids at `zoom` its crop window (times `context`) touches.
 
