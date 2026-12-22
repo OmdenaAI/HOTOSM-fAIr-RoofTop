@@ -223,8 +223,9 @@ def test_cli_eval_adds_block_intervals_sources_and_checked_subset(toy_caches_wit
     ev = _train_and_eval(toy_caches_with_props, tmp_path, "toy-4", "--min-support", "2")
     out = json.loads((ev / "best-base-val.json").read_text())
     n = len(TOY_ROOFS)
-    # labels k % 4: tiles (2) and concrete (1) count in "checked" only when clean is "True"
-    checked = sum(1 for k in range(n) if k % 4 not in (1, 2) or CLEAN[k % 3] == "True")
+    # "checked" leaves out the roofs the class review rejected; roofs it never saw (None) count
+    checked = sum(1 for k in range(n) if CLEAN[k % 3] != "False")
+    assert checked < n
     for zoom in ("19", "20"):
         rep = out["zooms"][zoom]
         assert rep["min_support"] == 2
@@ -332,5 +333,10 @@ def test_cli_compare_refuses_different_roofs(toy_caches_with_props, tmp_path):
         w = csv.DictWriter(f, list(rows[0]))
         w.writeheader()
         w.writerows(rows[1:])
+    args = ["compare", "toy-c", "toy-d", "--runs", str(runs), "--n-boot", "10"]
     with pytest.raises(ValueError):
-        run.main(["compare", "toy-c", "toy-d", "--runs", str(runs), "--n-boot", "10"])
+        run.main(args)
+    run.main([*args, "--common"])  # base-v1 and base-v2 split the roofs differently: score the shared ones
+    out = json.loads((runs / "compare" / "toy-c-vs-toy-d.json").read_text())
+    assert out["common"] is True
+    assert next(r for r in out["rows"] if r["subset"] == "all")["roofs"] == len(rows) - 1

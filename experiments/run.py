@@ -24,6 +24,7 @@ scored on the same sets, and writes <runs>/compare/<ref>-vs-<runs>.md and .json:
 (all, checked, far, each site) and zoom, both scores and the change with a paired block-bootstrap interval.
 
     python -m experiments.run compare base-v1 hot-ft hot-ft-replay
+    python -m experiments.run compare base-v1 base-v2 --common   # different splits: the shared test roofs
 """
 
 import argparse
@@ -144,7 +145,6 @@ def cmd_train(config: Path, run_id: str, cache: Path, runs: Path) -> None:
     log.info("done: %s", result)
 
 
-CHECKED_CLASSES = ("tiles", "concrete")  # Dar classes audited in step 8; scored on clean roofs in "checked"
 FAR_ZOOM = 17  # the split block size (about 300 m)
 BOOT_ZOOM = 16  # blocks drawn by the bootstrap when a roof has no `block` property
 
@@ -177,8 +177,8 @@ def cmd_eval(
     far_from: tuple[str, ...] = (),
 ) -> Path:
     """Score <checkpoint>.pt on one cache. For each zoom: the full report with block-bootstrap intervals,
-    one report per source, and the subsets "checked" (tiles and concrete only where the step-8 audit kept
-    them, when the cache has audited roofs) and "far" (roofs whose z17 block holds no roof of the
+    one report per source, and the subsets "checked" (every roof but those the step-8 class review
+    rejected, when the cache has reviewed roofs) and "far" (roofs whose z17 block holds no roof of the
     `far_from` caches, e.g. test_dar away from the Dar scenes in base). Per-roof predictions go to a CSV
     next to the JSON."""
     import csv
@@ -212,10 +212,7 @@ def cmd_eval(
     clean = [r.get("clean") for r in roofs]  # labels.geojson writes the flag as "True"/"False" text
     subsets = {}
     if any(c is not None for c in clean):
-        audited = {CLASSES.index(c) for c in CHECKED_CLASSES}
-        subsets["checked"] = np.array(
-            [lab not in audited or str(c) == "True" for lab, c in zip(data.labels, clean, strict=True)]
-        )
+        subsets["checked"] = np.array([str(c) != "False" for c in clean])
     far_excluded = None
     if far_from:
         near = set()
@@ -357,14 +354,15 @@ def _read_roofs(path: Path) -> dict[str, dict]:
 
 
 def _subsets(rows: list[dict], new_rows: list[dict]) -> dict:
-    """Masks of the roofs each comparison row covers: all, checked (when the set has the step-8 flag), far
+    """Masks of the roofs each comparison row covers: all, checked (when either run has the step-8 flag), far
     (when both runs were scored with --far-from), each source when the set mixes sources (base: Kakuma's
     thatch shows there), else each site when there are a few (HOT: Nairobi, Stellenbosch)."""
     import numpy as np
 
     out = {"all": np.ones(len(rows), bool)}
-    if any(r.get("clean") for r in rows):
-        out["checked"] = np.array([r["true"] not in CHECKED_CLASSES or r["clean"] == "True" for r in rows])
+    flags = [(r.get("clean"), n.get("clean")) for r, n in zip(rows, new_rows, strict=True)]
+    if any(a or b for a, b in flags):  # a later review may have flagged roofs only in the newer run
+        out["checked"] = np.array(["False" not in f for f in flags])
     if all(r.get("far") for r in rows) and all(r.get("far") for r in new_rows):
         out["far"] = np.array([r["far"] == "True" for r in rows])
     for key in ("source", "site"):
@@ -388,9 +386,17 @@ def _arrow(a, b, d=None) -> str:
 
 
 def cmd_compare(
-    ref: str, new: list[str], runs: Path, checkpoint: str = "best", n_boot: int = 1000, min_support: int = 20
+    ref: str,
+    new: list[str],
+    runs: Path,
+    checkpoint: str = "best",
+    n_boot: int = 1000,
+    min_support: int = 20,
+    common: bool = False,
 ) -> Path:
-    """Score the change from `ref` to each run in `new` on every set both were evaluated on."""
+    """Score the change from `ref` to each run in `new` on every set both were evaluated on. The runs must
+    have scored the same roofs, unless `common`: then only the roofs both scored count, so runs trained on
+    different splits meet on roofs that neither trained on."""
     import numpy as np
 
     from fair_rooftop.evaluate import paired_bootstrap, report
@@ -409,9 +415,11 @@ def cmd_compare(
                 log.warning("%s has no %s; skipped", run_id, path.name)
                 continue
             new_roofs = _read_roofs(other)
-            if set(new_roofs) != set(ref_roofs):
-                raise ValueError(f"{ref} and {run_id} scored different roofs in {path.name}")
-            ids = list(ref_roofs)
+            ids = [i for i in ref_roofs if i in new_roofs]
+            if not common and set(new_roofs) != set(ref_roofs):
+                raise ValueError(f"{ref} and {run_id} scored different roofs in {path.name}; see --common")
+            if not ids or any(ref_roofs[i]["true"] != new_roofs[i]["true"] for i in ids):
+                raise ValueError(f"{ref} and {run_id} share no roofs or disagree on labels in {path.name}")
             a_rows, b_rows = [ref_roofs[i] for i in ids], [new_roofs[i] for i in ids]
             y = np.array([CLASSES.index(r["true"]) for r in a_rows])
             blocks = np.array([r["block"] for r in a_rows], dtype=str)
@@ -478,6 +486,7 @@ def cmd_compare(
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text("\n".join(head + lines + cls_head + cls_lines + [""]))
     meta = {"ref": ref, "runs": new, "checkpoint": checkpoint, "n_boot": n_boot, "min_support": min_support}
+    meta["common"] = common
     dest.with_suffix(".json").write_text(json.dumps(meta | {"rows": rows_out}, indent=2))
     log.info("-> %s", dest)
     return dest
@@ -513,6 +522,7 @@ def main(argv=None):
     cp.add_argument("--checkpoint", default="best", choices=["best", "last"])
     cp.add_argument("--n-boot", type=int, default=1000)
     cp.add_argument("--min-support", type=int, default=20)
+    cp.add_argument("--common", action="store_true", help="score only the roofs both runs scored")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     if args.cmd == "train":
@@ -533,7 +543,9 @@ def main(argv=None):
     elif args.cmd == "table":
         cmd_table(args.run_id, args.runs)
     elif args.cmd == "compare":
-        cmd_compare(args.ref, args.new, args.runs, args.checkpoint, args.n_boot, args.min_support)
+        cmd_compare(
+            args.ref, args.new, args.runs, args.checkpoint, args.n_boot, args.min_support, args.common
+        )
 
 
 if __name__ == "__main__":

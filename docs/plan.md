@@ -70,7 +70,7 @@ About 36,000 chips (~0.9 GB). Final counts follow the last export run.
 
 - **Main metric:** macro-F1 over the six classes, plus per-class F1 and the confusion matrix.
 - **Before and after fine-tuning**, on: HOT test, base test (has thatch: measures forgetting), the unseen cities Accra and Pointe-Noire, and the Dar scenes not used in training (Dar is not fully unseen: 5 of its scenes are in base).
-- Dar tiles and concrete are also scored on their filter-checked roofs only. Pointe-Noire is metal only, so only metal recall is reported there.
+- Every set is also scored without the roofs the step-8 class review rejected ("checked"). Pointe-Noire is metal only, so only metal recall is reported there.
 - If fine-tuning makes thatch worse, replay base data during fine-tuning.
 
 ## Model (proposed)
