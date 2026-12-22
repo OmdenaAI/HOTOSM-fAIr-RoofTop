@@ -180,6 +180,17 @@ def test_split_is_one_per_block_across_datasets():
         assert share["test"] == pytest.approx(0.15, abs=0.08) and share["val"] == pytest.approx(0.10, abs=0.08)
 
 
+def test_val_is_filled_when_test_only_blocks_overfill_test():
+    # 24 of 40 blocks of a training city also hold a test-only roof, so 60% of its tiles are forced into
+    # test (target 15%). Train and val share what is left 75:10; val must not end up empty.
+    rows = [(f"k:{i}", "oc_kam", "kam", "tiles", f"b{i // 10}") for i in range(400)]
+    rows += [(f"oc_acc:x:{b}", "oc_acc", "acc_x", "metal", f"b{b}") for b in range(24)]
+    df = split_blocks(assign_groups(roofs(rows)))
+    n = df.loc[df["dataset"] == "oc_kam", "split"].value_counts()
+    assert n["test"] == 240
+    assert n["val"] == pytest.approx(160 * 0.10 / 0.85, abs=10)
+
+
 def test_roof_whose_window_crosses_into_another_split_is_dropped():
     # 40 z17 blocks side by side; each holds roofs at its centre and one roof 4 m inside its east edge,
     # whose crop and context window (at least 24 m x 1.25) reach into the next block.

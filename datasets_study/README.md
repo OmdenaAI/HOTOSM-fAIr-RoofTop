@@ -122,6 +122,12 @@ python scripts/08_audit_class.py --out ./out --cache ./cache --dataset kakuma --
 python scripts/08_audit_class.py --out ./out --dataset kakuma --cls sheeting --summarise
 ```
 
+**Nacala, no filter (2026-12-22).** base-v1 confused metal and "other" mostly in Nacala. Claude looked at the
+first 60 review roofs of asbestos, no_roof and metal (by eye, no labels file): about 92-95% of each look
+right, so a filter would mainly lose rare "other" roofs and none is used. [V] The confusion is asbestos
+read as metal (33 of 167 test and val asbestos roofs at z20, against 3 of 260 no_roof). In the other
+direction, many "metal" roofs read as other are walls without a roof, so there the label is wrong.
+
 ## Training set (`09_build_training_set.py`)
 
 Builds the training set in fAIr's dataset layout (RGB GeoTIFF chips `OAM-{x}-{y}-{z}.tif` in `oam/`,
@@ -137,7 +143,8 @@ rules are the decisions in `data/class_mapping.md` (2026-12-08), implemented in 
 - **Splits:** `base` and `hot` are split by z17 block (about 300 m) into train / val / test
   (75 / 10 / 15 % of every class of every source; blocks are assigned largest first to the split that
   brings the shares closest to target), so neighbouring buildings never sit on both sides. A block has
-  one split for every source, and blocks holding a test-only roof are test. A roof whose crop window
+  one split for every source, and blocks holding a test-only roof are test. Where those blocks alone
+  exceed 15% of a class (Dar tiles and concrete), train and val split the rest 75 : 10. A roof whose crop window
   (times 1.25, the training context) reaches a block of another split is dropped ("crop window reaches
   a block in another split"), so no imagery is shared across splits.
 - **Metal** is capped at 3,000 roofs per source and group (`--metal-cap`).

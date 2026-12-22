@@ -84,7 +84,8 @@ def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0, min_side=24.0, 
     test-only group (every group other than base and hot, split = "test") are test. The other blocks
     are assigned greedily, largest first: each goes to the split it brings closest to its targets
     per dataset and class (distance weighted by 1 / count, so rare classes and small sources count
-    as much as metal). This keeps every class of every source near the target shares.
+    as much as metal). This keeps every class of every source near the target shares. If the test-only
+    blocks alone exceed the test target of a class, train and val split what is left of it val : train.
 
     A roof whose crop window (side max(min_side, scale x longest side), times `context` for the
     context window read in training) reaches into a block of another split would share imagery
@@ -109,6 +110,12 @@ def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0, min_side=24.0, 
         weight = 1 / total
         filled = {s: pd.Series(0.0, index=counts.columns) for s in shares}
         filled["test"] += counts[counts.index.isin(list(assign))].sum()
+        # Where the test-only blocks already overfill test, train and val share the rest in their own
+        # proportion. With goals of the full total, train could not be filled and val would get nothing.
+        forced = filled["test"].copy()
+        over = forced > shares["test"] * total
+        goal = {s: (share * total).where(~over, (total - forced) * share / (1 - test)) for s, share in shares.items()}
+        goal["test"] = goal["test"].where(~over, forced)
         order = counts.index[np.lexsort((rng.random(len(counts)), -counts.sum(axis=1).to_numpy()))]
         for block in order:
             if block in assign:
@@ -116,8 +123,7 @@ def split_blocks(df, test=0.15, val=0.10, block_zoom=17, seed=0, min_side=24.0, 
             n = counts.loc[block]
 
             def change(s):  # how much closer (negative) or further this block moves split s from its targets
-                target = shares[s] * total
-                return float((weight * ((filled[s] + n - target).abs() - (filled[s] - target).abs())).sum())
+                return float((weight * ((filled[s] + n - goal[s]).abs() - (filled[s] - goal[s]).abs())).sum())
 
             best = min(shares, key=lambda s: (change(s), s != "train"))
             filled[best] += n
