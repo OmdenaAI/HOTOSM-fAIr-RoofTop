@@ -26,17 +26,17 @@ import pandas as pd
 from tqdm.auto import tqdm
 
 from roofstudy.features import DinoEmbedder
-from roofstudy.render import TileFetcher, render_roof
+from roofstudy.render import NacalaFiles, TileFetcher, render_roof
 from roofstudy.review import draw_sheets, wilson
 from roofstudy.store import Store, setup_logging
 
 log = logging.getLogger("audit_class")
 
 
-def embed_all(todo, args, fetcher, embedder, keep_crops):
+def embed_all(todo, args, fetcher, nacala, embedder, keep_crops):
     def run(row):
         try:
-            out, err = render_roof(row, args.zoom, fetcher, None, min_side=args.min_side)
+            out, err = render_roof(row, args.zoom, fetcher, nacala, min_side=args.min_side)
         except Exception as e:  # a broken COG read must not stop the run
             return row.roof_id, None, f"{type(e).__name__}: {e}"[:200]
         return row.roof_id, out, err
@@ -189,10 +189,11 @@ def main():
     if args.limit:
         todo = todo.head(args.limit)
     fetcher = TileFetcher(os.path.join(args.cache, "tiles"))
+    nacala = NacalaFiles(os.path.join(args.cache, "nacala"))  # downloads a GeoTIFF on its first roof
     embedder = DinoEmbedder(args.dino_model)
     # the review sample first, so its sheets can be judged while the rest renders
     review = todo.head(args.review)
-    ids, emb, errors, crops = embed_all(review, args, fetcher, embedder, keep_crops=True)
+    ids, emb, errors, crops = embed_all(review, args, fetcher, nacala, embedder, keep_crops=True)
     order = [r for r in review["roof_id"] if r in crops]
     draw_sheets([(r, *crops[r]) for r in order], out_dir, cell=256)
     if not (out_dir / "review_labels.csv").exists():
@@ -200,7 +201,7 @@ def main():
     log.info("%d review roofs on sheets in %s", len(order), out_dir)
     rest = todo.iloc[args.review:]
     if len(rest):
-        ids2, emb2, errors2, _ = embed_all(rest, args, fetcher, embedder, keep_crops=False)
+        ids2, emb2, errors2, _ = embed_all(rest, args, fetcher, nacala, embedder, keep_crops=False)
         ids, emb, errors = np.concatenate([ids, ids2]), np.concatenate([emb, emb2]), pd.concat([errors, errors2])
     np.savez_compressed(out_dir / "embeddings.npz", ids=ids.astype(str), emb=emb)
     errors.to_csv(out_dir / "render_errors.csv", index=False)
