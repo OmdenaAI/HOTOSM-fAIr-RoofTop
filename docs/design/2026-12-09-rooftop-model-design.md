@@ -122,7 +122,7 @@ Window sizes are roughly 160–400 px at z20 and 80–200 px at z19 [P: from the
 **Runs.** For each checkpoint (base; fine-tuned; replay if run), each test set (hot/test, base/test, test_dar, test_acc, test_ptn) and each zoom (19, 20), compute:
 - macro-F1 over the classes present in that set's ground truth. A prediction into a class the set lacks still counts as an error for the true class.
 - per-class precision, recall and F1, and the confusion matrix (6 × 6, plus a no-data count).
-- for test_dar, a second "checked" score, as `docs/plan.md` asks: tiles and concrete roofs count only when `clean == True` (passed the step-8 check); roofs of the other classes are all kept [builder's call on the reading].
+- a second "checked" score, as `docs/plan.md` asks: every roof except those the step-8 class review rejected (`clean == False`); roofs nobody reviewed are kept [V].
 - for test_ptn (metal only), metal recall only.
 - 95 % confidence intervals by resampling the `block` column of `labels.geojson` (z16, about 600 m; coarser than the z17 split blocks, so the intervals are slightly conservative), 1,000 draws [builder's call].
 

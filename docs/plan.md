@@ -52,7 +52,7 @@ The full mapping (96 values) is `datasets_study/roofstudy/class_map.csv`.
 
 There is no separate pretraining dataset: the **base set** plays that role (only the weights reach fAIr), and **HOT's guru set** is the fAIr fine-tuning and test data. The full comparison is in `data/dataset_selection_discussion.md`.
 
-**Label cleaning:** Kakuma outlines that sit on empty ground are dropped (step-7 filter, 2,249 of 11,001). Dar tiles and concrete were checked by eye and filtered to about 90% precision (step 8). Pointe-Noire was checked by eye: 92% of judged roofs are metal (step 8b).
+**Label cleaning:** Kakuma outlines that sit on empty ground are dropped (step-7 filter, 2,249 of 11,001). Dar tiles and concrete were checked by eye and filtered to about 90% precision (step 8). Kakuma thatch and sheeting were filtered the same way, thatch to about 80%, with the rule that a roof is the material seen from above. Pointe-Noire was checked by eye: 92% of judged roofs are metal (step 8b).
 
 ## Training data (fAIr layout)
 
@@ -60,11 +60,11 @@ Chips are `<group>/<split>/oam/OAM-{x}-{y}-{z}.tif` with `osm/labels.geojson`. M
 
 | Group | Train | Val | Test | Use |
 |---|--:|--:|--:|---|
-| base | ~18,800 | ~2,300 | ~3,500 | Base model |
-| hot | ~3,400 | ~450 | ~690 | Fine-tuning, HOT test |
-| test_dar / test_acc / test_ptn | — | — | ~4,300 / 3,470 / 1,206 | Unseen cities |
+| base | 16,818 | 1,639 | 3,201 | Base model |
+| hot | 3,209 | 386 | 553 | Fine-tuning, HOT test |
+| test_dar / test_acc / test_ptn | — | — | 4,329 / 3,470 / 1,206 | Unseen cities |
 
-About 36,000 chips (~0.9 GB). Final counts follow the last export run.
+34,811 roofs on 34,568 chips (export of 2026-12-22). Results of the models trained on it: `docs/results/2026-12-22-base-v2.md`.
 
 ## Evaluation plan
 
