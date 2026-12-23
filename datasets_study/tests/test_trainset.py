@@ -12,6 +12,7 @@ from roofstudy.trainset import (
     assign_groups,
     blocks_without_stats,
     cap_class,
+    drop_rejected,
     export_units,
     part_path,
     roof_tiles,
@@ -51,6 +52,21 @@ def test_groups_and_drops():
     assert got.loc["oc_dar:aaaaaa:1", "group"] == "test_dar" and pd.isna(got.loc["oc_dar:aaaaaa:1", "drop"])
     assert got.loc["oc_acc:x:1", "group"] == "test_acc"
     assert got.loc["nacala:1", "drop"].startswith("no final class")
+
+
+def test_rejected_roofs_leave_train_and_val_but_stay_in_test():
+    df = assign_groups(roofs([
+        ("kakuma:1", "kakuma", "kakuma", "thatch", "b1"),   # kept by the review
+        ("kakuma:2", "kakuma", "kakuma", "thatch", "b1"),   # rejected, in train
+        ("kakuma:3", "kakuma", "kakuma", "plastic", "b2"),   # rejected, in val
+        ("kakuma:4", "kakuma", "kakuma", "thatch", "b3"),   # rejected, in test
+        ("kakuma:5", "kakuma", "kakuma", "metal", "b1"),    # not reviewed
+    ]), audit_keep={"kakuma:1": True, "kakuma:2": False, "kakuma:3": False, "kakuma:4": False})
+    df["split"] = df["block"].map({"b1": "train", "b2": "val", "b3": "test"})
+    got = drop_rejected(df).set_index("roof_id")
+    assert pd.isna(got.loc["kakuma:1", "drop"]) and pd.isna(got.loc["kakuma:5", "drop"])
+    assert got.loc["kakuma:2", "drop"] == got.loc["kakuma:3", "drop"] == "rejected by the class review (step 8)"
+    assert pd.isna(got.loc["kakuma:4", "drop"]) and not got.loc["kakuma:4", "clean"]
 
 
 def test_cap_keeps_other_classes():
@@ -162,6 +178,17 @@ def test_split_is_one_per_block_across_datasets():
     for dataset in ("nacala", "oc_kam"):
         share = df.loc[df["dataset"] == dataset, "split"].value_counts(normalize=True)
         assert share["test"] == pytest.approx(0.15, abs=0.08) and share["val"] == pytest.approx(0.10, abs=0.08)
+
+
+def test_val_is_filled_when_test_only_blocks_overfill_test():
+    # 24 of 40 blocks of a training city also hold a test-only roof, so 60% of its tiles are forced into
+    # test (target 15%). Train and val share what is left 75:10; val must not end up empty.
+    rows = [(f"k:{i}", "oc_kam", "kam", "tiles", f"b{i // 10}") for i in range(400)]
+    rows += [(f"oc_acc:x:{b}", "oc_acc", "acc_x", "metal", f"b{b}") for b in range(24)]
+    df = split_blocks(assign_groups(roofs(rows)))
+    n = df.loc[df["dataset"] == "oc_kam", "split"].value_counts()
+    assert n["test"] == 240
+    assert n["val"] == pytest.approx(160 * 0.10 / 0.85, abs=10)
 
 
 def test_roof_whose_window_crosses_into_another_split_is_dropped():

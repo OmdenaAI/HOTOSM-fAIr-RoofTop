@@ -40,8 +40,8 @@ from tqdm.auto import tqdm
 from roofstudy.geo import TILE_SIZE, to_mercator, window_transform
 from roofstudy.store import Store, setup_logging
 from roofstudy.taxonomy import FINAL_CLASSES
-from roofstudy.trainset import (CONTEXT, assign_groups, blocks_without_stats, cap_class, counts_table, export_units,
-                                human_bytes, part_path, roof_tiles, split_blocks, write_block_stats)
+from roofstudy.trainset import (CONTEXT, assign_groups, blocks_without_stats, cap_class, counts_table, drop_rejected,
+                                export_units, human_bytes, part_path, roof_tiles, split_blocks, write_block_stats)
 
 log = logging.getLogger("training_set")
 TILE_BYTES = 27_000  # measured mean size of a 256 px JPEG q90 GeoTIFF chip (with mask), for the plan estimate
@@ -72,6 +72,7 @@ def plan(args, store, ts):
     df = assign_groups(roofs, flagged, read_audits(store.root))
     df = cap_class(df, "metal", args.metal_cap, args.seed)
     df = split_blocks(df, args.test_share, args.val_share, seed=args.seed, min_side=args.min_side, scale=args.scale)
+    df = drop_rejected(df)  # step-8 rejects leave train and val; test keeps them, flagged clean=False
 
     live = df[df["drop"].isna()].copy()
     tiles = {}

@@ -26,17 +26,17 @@ import pandas as pd
 from tqdm.auto import tqdm
 
 from roofstudy.features import DinoEmbedder
-from roofstudy.render import TileFetcher, render_roof
+from roofstudy.render import NacalaFiles, TileFetcher, render_roof
 from roofstudy.review import draw_sheets, wilson
 from roofstudy.store import Store, setup_logging
 
 log = logging.getLogger("audit_class")
 
 
-def embed_all(todo, args, fetcher, embedder, keep_crops):
+def embed_all(todo, args, fetcher, nacala, embedder, keep_crops):
     def run(row):
         try:
-            out, err = render_roof(row, args.zoom, fetcher, None, min_side=args.min_side)
+            out, err = render_roof(row, args.zoom, fetcher, nacala, min_side=args.min_side)
         except Exception as e:  # a broken COG read must not stop the run
             return row.roof_id, None, f"{type(e).__name__}: {e}"[:200]
         return row.roof_id, out, err
@@ -82,13 +82,17 @@ def pick_cut(p, y, precision):
     return None
 
 
-def summarise(out_dir, roofs, cls, precision):
+def summarise(out_dir, roofs, cls, precision, flagged=frozenset()):
+    """flagged: roof_ids the step-7 outline filter drops. They never reach training, so judged roofs among
+    them are left out of the shares and the filter fit: the cut is set on the roofs step 9 can use."""
     from sklearn.metrics import roc_auc_score
 
     path = out_dir / "review_labels.csv"
     raw = pd.read_csv(path, dtype=str, keep_default_na=False)
     raw["label"] = raw["label"].str.strip().str.lower()
     lab = raw[raw["label"] != ""]
+    n_flagged = int(lab["roof_id"].isin(flagged).sum())
+    lab = lab[~lab["roof_id"].isin(flagged)]
     data = np.load(out_dir / "embeddings.npz")
     ids, X = data["ids"], data["emb"]
     pos = {r: i for i, r in enumerate(ids)}
@@ -105,7 +109,8 @@ def summarise(out_dir, roofs, cls, precision):
             "roof_id column as written, and make sure the file on Drive is saved. The filter needs judged "
             f"roofs that are {cls} and roofs that are not.")
     lines = [f"# Is it really {cls}? {roofs['dataset'].iloc[0]}, {len(roofs)} roofs labelled {cls}", "",
-             f"{n} random roofs judged by eye.", "", "| Judged as | Roofs | Share | 95% interval |",
+             f"{n} random roofs judged by eye"
+             + (f" ({n_flagged} more judged roofs are step-7 flagged and left out)." if n_flagged else "."), "", "| Judged as | Roofs | Share | 95% interval |",
              "|---|--:|--:|--:|"]
     for label, k in lab["label"].value_counts().items():
         lo, hi = wilson(k, n)
@@ -171,17 +176,24 @@ def main():
     roofs = roofs[(roofs["dataset"] == args.dataset) & (roofs["cls"] == args.cls)]
     out_dir = store._dir("results", f"audit_{args.dataset}_{args.cls}")
     if args.summarise:
-        summarise(out_dir, roofs, args.cls, args.precision)
+        flags_path = store.root / "results" / f"audit_{args.dataset}" / "flags.csv"
+        flagged = frozenset()
+        if flags_path.exists():  # step-7 outline flags of this dataset
+            f = pd.read_csv(flags_path)
+            flagged = frozenset(f.loc[f["flag"].astype(str) == "True", "roof_id"].astype(str))
+            log.info("leaving out %d step-7 flagged roofs (%s)", len(flagged), flags_path)
+        summarise(out_dir, roofs, args.cls, args.precision, flagged)
         return
 
     todo = roofs.sample(frac=1, random_state=args.seed)
     if args.limit:
         todo = todo.head(args.limit)
     fetcher = TileFetcher(os.path.join(args.cache, "tiles"))
+    nacala = NacalaFiles(os.path.join(args.cache, "nacala"))  # downloads a GeoTIFF on its first roof
     embedder = DinoEmbedder(args.dino_model)
     # the review sample first, so its sheets can be judged while the rest renders
     review = todo.head(args.review)
-    ids, emb, errors, crops = embed_all(review, args, fetcher, embedder, keep_crops=True)
+    ids, emb, errors, crops = embed_all(review, args, fetcher, nacala, embedder, keep_crops=True)
     order = [r for r in review["roof_id"] if r in crops]
     draw_sheets([(r, *crops[r]) for r in order], out_dir, cell=256)
     if not (out_dir / "review_labels.csv").exists():
@@ -189,7 +201,7 @@ def main():
     log.info("%d review roofs on sheets in %s", len(order), out_dir)
     rest = todo.iloc[args.review:]
     if len(rest):
-        ids2, emb2, errors2, _ = embed_all(rest, args, fetcher, embedder, keep_crops=False)
+        ids2, emb2, errors2, _ = embed_all(rest, args, fetcher, nacala, embedder, keep_crops=False)
         ids, emb, errors = np.concatenate([ids, ids2]), np.concatenate([emb, emb2]), pd.concat([errors, errors2])
     np.savez_compressed(out_dir / "embeddings.npz", ids=ids.astype(str), emb=emb)
     errors.to_csv(out_dir / "render_errors.csv", index=False)
