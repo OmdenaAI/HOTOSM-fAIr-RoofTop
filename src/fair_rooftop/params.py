@@ -8,6 +8,8 @@ MIN_SIDE_M = 24.0
 SCALE = 1.6
 MIN_COVER = 0.9  # share of the roof that must have imagery
 
+CONFIDENCE_THRESHOLD = 0.5  # serving default, chosen on base/val for base-v2 (experiments/threshold.py)
+
 INPUT_SIZE = 224
 PATCH = 14
 GRID = INPUT_SIZE // PATCH  # 16
