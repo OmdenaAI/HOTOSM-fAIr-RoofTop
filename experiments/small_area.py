@@ -112,6 +112,12 @@ def patch_config(name: str) -> dict:
     return conf
 
 
+def write_config(conf: dict, path: Path) -> None:
+    import yaml
+
+    path.write_text(yaml.safe_dump(conf))  # not JSON: YAML reads its 1e-05 as text
+
+
 def _describe(cache: RoofCache, roofs: np.ndarray, blocks: np.ndarray) -> dict:
     counts = np.bincount(cache.labels[roofs], minlength=len(CLASSES))
     return {
@@ -257,7 +263,7 @@ def main(argv=None):
         init = args.runs / conf["hyperparameters"]["init_from"]
         conf["hyperparameters"]["init_from"] = str(init)
         path = configs / f"{name}.yaml"
-        path.write_text(json.dumps(conf, indent=2))  # JSON is YAML
+        write_config(conf, path)
         cmd_train(path, name, args.cache, args.out)
         held_out = RoofCache.open(args.cache / name / "val")
         val[name] = {

@@ -87,6 +87,13 @@ def test_config_of_a_patch_is_the_committed_one_with_its_group():
     assert changed == {"samples_per_epoch"}
 
 
+def test_a_written_config_reads_back_the_same(tmp_path):
+    conf = small_area.patch_config("nairobi-1")
+    small_area.write_config(conf, tmp_path / "c.yaml")
+    back = run.load_config(tmp_path / "c.yaml")
+    assert back == conf and back["hyperparameters"]["backbone_lr"] == 1e-5  # a number, not the text "1e-05"
+
+
 def test_end_to_end_on_the_toy_set(toy_cache, tmp_path, monkeypatch):
     tiny = tmp_path / "tiny.yaml"
 
