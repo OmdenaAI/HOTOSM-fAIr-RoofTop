@@ -125,4 +125,5 @@ Each input polygon comes back with `roof_material` (one of the six classes), `co
 - **HOT's answers (2026-12-10):** the task type is `classification`; there is no "no data" class; low-confidence buildings are dropped; training runs on a Colab L4. The threshold is 0.50, set on base val (2026-12-24).
 - **No paper tests DINOv2 on 15–30 cm African roofs:** the model's real score is unknown until the base run.
 - **Locked (2026-12-24):** `base-v2` is the model fAIr ships (`docs/results/2026-12-22-base-v2.md`).
-- **Next:** fine-tune test on a small area, public weights and library, then the fAIr model folder (pipeline, Dockerfile, STAC item, README, tests, sample).
+- **Small-area fine-tune (2026-12-24):** about 250 roofs of one neighbourhood are enough to beat `base-v2` there, in six areas out of six (`docs/results/2026-12-24-small-area.md`).
+- **Next:** public weights (Hugging Face) and library, then the fAIr model folder (pipeline, Dockerfile, STAC item, README, tests, sample).

@@ -39,6 +39,7 @@ request. Merged branches are kept, not deleted, as a record.
 | `bug-fixes` | BUG-23 to BUG-28 (step-9 export and training checks) | Finished, merged into `dev` |
 | `datasets_study_vol2` | Kakuma thatch/sheeting label review (step 8) and step-9 drop of review rejects | Finished, merged into `dev` |
 | `feat/serving` | Prediction code for fAIr, confidence threshold, `base-v2` locked | Open pull request |
+| `exp/small-area` | Fine-tune test on small areas; serving checked with the real weights | Open pull request |
 
 New branches start from `dev` and are named by kind:
 
