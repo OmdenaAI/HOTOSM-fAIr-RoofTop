@@ -1,0 +1,27 @@
+# Fine-tune of the base model on one small area, as a fAIr mapper would do it: about 300 labelled roofs of one
+# neighbourhood, a fifth of them held out as val. experiments/small_area.py puts each patch's name in `group`.
+# The hot-ft-v2 recipe, fixed before any small-area run; only the epoch is shorter (each roof about 4 times).
+data:
+  group: small-area
+  train_split: train
+  val_split: val
+hyperparameters:
+  init_from: base-v2/best.pt   # relative to the runs folder; its SHA-256 goes to env.json
+  epochs: 10
+  batch_size: 64
+  samples_per_epoch: 1000
+  backbone_lr: 1.0e-5
+  head_lr: 3.0e-4
+  layer_decay: 0.75
+  weight_decay: 0.05
+  warmup_epochs: 1
+  label_smoothing: 0.1
+  drop_path: 0.1
+  patience: 3
+  min_delta: 0.0
+  amp: true
+  seed: 42
+  workers: 4
+  pretrained: false          # weights come from init_from
+  backbone: vit_small_patch14_reg4_dinov2.lvd142m
+  val_batch_size: 128
