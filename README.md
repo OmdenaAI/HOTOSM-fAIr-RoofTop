@@ -6,7 +6,7 @@ footprint (metal, concrete, tiles, thatch, sheeting, other). The plan is `docs/p
 
 - `datasets_study/`: the dataset study and the training-set build (steps 1-10), with its Colab notebook in
   `datasets_study/notebooks/`.
-- `src/fair_rooftop/`: the model library (crop pipeline, training, evaluation, export).
+- `src/fair_rooftop/`: the model library (crop pipeline, training, evaluation, export, serving).
 - `experiments/`: one-off base-training code and the Colab notebook (not installed).
 - `docs/`: `plan.md` (the plan agreed with HOT), `design/` (design docs), `plans/` (implementation plans).
 
@@ -36,8 +36,9 @@ request. Merged branches are kept, not deleted, as a record.
 | `datasets-study` | Dataset study (steps 1-8) | Finished, merged into `dev` |
 | `training-set` | Training-set build (steps 9-10) | Finished, merged into `dev` |
 | `model` | Model v1: DINOv2 ViT-S/14, base run, evaluation, fine-tuning | Finished, merged into `dev` |
-| `bug-fixes` | BUG-23 to BUG-28 (step-9 export and training checks) | Open pull request |
-| `datasets_study_vol2` | Kakuma thatch/sheeting label review (step 8) and step-9 drop of review rejects | In progress |
+| `bug-fixes` | BUG-23 to BUG-28 (step-9 export and training checks) | Finished, merged into `dev` |
+| `datasets_study_vol2` | Kakuma thatch/sheeting label review (step 8) and step-9 drop of review rejects | Finished, merged into `dev` |
+| `feat/serving` | Prediction code for fAIr, confidence threshold, `base-v2` locked | Open pull request |
 
 New branches start from `dev` and are named by kind:
 
