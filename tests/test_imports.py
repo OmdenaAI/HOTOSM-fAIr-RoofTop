@@ -14,6 +14,7 @@ LIGHT_MODULES = [
     "fair_rooftop.window",
     "fair_rooftop.preprocess",
     "fair_rooftop.postprocess",
+    "fair_rooftop.serve",
     "fair_rooftop.dataset",
     "fair_rooftop.augment",
     "fair_rooftop.evaluate",

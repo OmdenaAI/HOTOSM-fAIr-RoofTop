@@ -153,10 +153,11 @@ While it trains (this sprint if time allows, otherwise next): `evaluate.py` and 
 
 ## 10. Serving (`src/fair_rooftop/serve.py`, for the later fAIr pack)
 
-`predict_session(session, chip_paths, buildings, zoom, params) -> FeatureCollection`
+`predict_session(session, chip_folder, buildings, threshold=0.5) -> FeatureCollection`
 
 **Inputs:**
-- `buildings`: GeoJSON polygons in EPSG:4326.
+- `chip_folder`: the `OAM-{x}-{y}-{z}.tif` chips of one request. The zoom is read from their names and must be 19 or 20.
+- `buildings`: GeoJSON polygons in EPSG:4326. Features that are not polygons are skipped.
 - For each polygon: the window, mosaic and cover steps of §5. Roofs with cover ≥ 0.9 are preprocessed and sent to the model in batches of 16. Then `pool_logits`, softmax, and the top class with its probability as `confidence`.
 
 **Output properties:**
@@ -166,9 +167,9 @@ While it trains (this sprint if time allows, otherwise next): `evaluate.py` and 
 
 **Dropped buildings.** A building is left out of the output when:
 - under 90 % of its footprint is imaged. HOT ruled out a no-data class; these roofs are dropped like low-confidence ones [V: 2026-12-10].
-- its confidence is below `confidence_threshold`. HOT wants low-confidence buildings dropped [V: HOT, 2026-12-10], as the building-damage model does. The default is chosen on base/val and written to the STAC item [P].
+- its confidence is below `confidence_threshold`. HOT wants low-confidence buildings dropped [V: HOT, 2026-12-10], as the building-damage model does. The default is 0.50, chosen on base/val (`docs/results/2026-12-22-base-v2.md`) [V]; it goes into the STAC item [P].
 
-**CPU budget.** The target was under 50 ms per roof on 2 threads. Measured: about 90 ms per roof on a laptop CPU [V], so 1,000 buildings take about 1.5 minutes per request. That is acceptable for a batch job, but it misses the target. If HOT needs faster, options for the fAIr pack ticket are dynamic int8 quantisation of the ONNX graph, or ORT graph optimisation [P].
+**CPU budget.** The target was under 50 ms per roof on 2 threads. Measured: about 90 ms per roof on a laptop CPU [V] (94 ms through `predict_session`, crops included), so 1,000 buildings take about 1.5 minutes per request. That is acceptable for a batch job, but it misses the target. If HOT needs faster, options for the fAIr pack ticket are dynamic int8 quantisation of the ONNX graph, or ORT graph optimisation [P].
 
 ## 11. Repo layout and rules (mirrors HOTOSM-fAIr-Trees)
 
@@ -230,7 +231,7 @@ Answered by HOT on 2026-12-10 [V]:
 - Low-confidence buildings are dropped (§10).
 - The Colab GPU is an L4, which the numbers in §6 assume.
 
-Still open: the default `confidence_threshold` value, chosen on base/val at export.
+Settled on 2026-12-24: the default `confidence_threshold` is 0.50, chosen on base/val.
 
 ## 13. Left to the builder
 
