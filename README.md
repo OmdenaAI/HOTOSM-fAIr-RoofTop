@@ -49,3 +49,9 @@ New branches start from `dev` and are named by kind:
 
 Every pull request into `dev` runs the checks in `.github/workflows/checks.yml` (model tests, dataset-study
 tests, ruff).
+
+## Licences
+
+- **Code:** MIT, see [`LICENSE`](LICENSE).
+- **`base-v2` weights:** CC-BY-SA-4.0, on [Hugging Face](https://huggingface.co/OmarHelmy/fair-rooftop).
+- **`sample/` data:** labels ODbL-1.0 (OpenStreetMap), imagery CC-BY-4.0 (OpenAerialMap).
