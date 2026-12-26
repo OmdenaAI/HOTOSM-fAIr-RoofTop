@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fair-rooftop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Roof-material classification of building footprints for HOT fAIr: crop pipeline, training, evaluation and ONNX export."
 readme = "README.md"
 license = "MIT"

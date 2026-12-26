@@ -20,11 +20,13 @@ RoofTop classifies the **roof material of each existing building footprint** int
 |---|---|
 | fAIr task type | Classification of existing geometries with attributes |
 | Input | Building polygons (from OSM or a fAIr building model) and the imagery tiles under them |
-| Output | The same polygons, each with `roof_material` (one of the six classes) and a confidence |
-| Imagery | Web-Mercator XYZ tiles, 256 px, zoom 19 and 20 (about 30 and 15 cm per pixel) |
+| Output | The same polygons, each with `roof_material` (the class number, 0 to 5) and a confidence |
+| Imagery | Web-Mercator XYZ tiles, 256 px, zoom 19 and 20 (about 30 and 15 cm per pixel); prediction also accepts zoom 18, with a warning |
 | Unknown or mixed tags | Not a class: those buildings are left out of training and scoring |
 
 ## Classes
+
+Class numbers in the output: metal 0, concrete 1, tiles 2, thatch 3, sheeting 4, other 5.
 
 | Class | Merged OSM `roof:material` values |
 |---|---|
@@ -104,18 +106,20 @@ The scores use different classes, pixel sizes and metrics: read them for trends.
 
 - **Crop:** the same window as the training set: a square around the roof, 1.6× its longest side and at least 24 m, cut from the chips and resized to 224 px. The roof sits in the centre with its surroundings visible.
 - **Mask:** the roof polygon is drawn on the same window and reduced to the 16 × 16 grid of image patches. The model returns a score per patch; the scores under the roof are averaged with the image token's score. fAIr's 3-band input rule holds: the mask is applied after the model, in plain numpy.
-- **Zoom:** each training roof has a z19 and a z20 crop of the same ground area; each epoch uses one of them at random. Every test is scored at both zooms. A fAIr request has one zoom: z20 recommended, z19 the minimum.
+- **Zoom:** each training roof has a z19 and a z20 crop of the same ground area; each epoch uses one of them at random. Every test is scored at both zooms. A fAIr request has one zoom: z20 recommended, z19 the lowest the model was trained on. Prediction also accepts z18, with a warning, because fAIr's CI test runs there. A mapper's fine-tune uses the one zoom of its dataset, z19 or z20.
 - **Missing imagery:** a roof with imagery over less than 90 % of its footprint is dropped from the output, the same way low-confidence buildings are. There is no "no data" class.
 
 ### Output
 
-Each input polygon comes back with `roof_material` (one of the six classes), `confidence` (0–1) and `osm_id` when the input has it. Buildings below the confidence threshold, or under 90 % imaged, are dropped (HOT's decision). The model declares `mlm:tasks: classification`. Polygons come from a GeoJSON the user gives, or from OSM buildings in the area, as in fAIr's building-damage model.
+Each input polygon comes back with `roof_material` (the class number, see Classes; fAIr's map colours only numbers), `confidence` (0–1) and `osm_id` when the input has it. Buildings below the confidence threshold, or under 90 % imaged, are dropped (HOT's decision). The model declares `mlm:tasks: classification`. Polygons come from a GeoJSON the user gives, or from OSM buildings in the area, as in fAIr's building-damage model.
 
 ### Training
 
 1. **Base:** this is the checkpoint fAIr ships; mappers fine-tune from it. Trained on base train, stopped on base val (mean macro-F1 of z19 and z20). Classes are sampled toward balance because concrete, tiles and sheeting are small.
 2. **Fine-tune:** from the base weights, on HOT train, stopped on HOT val. If thatch F1 on base **val** falls by more than 0.05, fine-tune again with base roofs mixed in (replay). The decision uses val so that base test stays an unbiased measure of forgetting.
 3. **Ablations if time allows:** image token only (no mask), and 336 px input.
+
+**Settings in fAIr:** a mapper can change six: epochs, batch size, learning rate, validation share, confidence threshold and the footprints to use. Their defaults and ranges are in `docs/design/2026-12-26-fair-package-design.md`; the four training ranges are [V]: their highest values ran together on a T4, on one area, and stopped early after 8 epochs (`docs/results/2026-12-26-one-zoom.md`).
 
 ## Risks and open points
 
@@ -125,5 +129,5 @@ Each input polygon comes back with `roof_material` (one of the six classes), `co
 - **HOT's answers (2026-12-10):** the task type is `classification`; there is no "no data" class; low-confidence buildings are dropped; training runs on a Colab L4. The threshold is 0.50, set on base val (2026-12-24).
 - **No paper tests DINOv2 on 15–30 cm African roofs:** the model's real score is unknown until the base run.
 - **Locked (2026-12-24):** `base-v2` is the model fAIr ships (`docs/results/2026-12-22-base-v2.md`).
-- **Small-area fine-tune (2026-12-24):** about 250 roofs of one neighbourhood are enough to beat `base-v2` there, in six areas out of six (`docs/results/2026-12-24-small-area.md`).
-- **Next:** public weights (Hugging Face) and library, then the fAIr model folder (pipeline, Dockerfile, STAC item, README, tests, sample).
+- **Small-area fine-tune (2026-12-24):** about 250 roofs of one neighbourhood are enough to beat `base-v2` there, in six areas out of six (`docs/results/2026-12-24-small-area.md`). One zoom is enough for it, as in a fAIr dataset (tested at zoom 19 only), though the gain on the town's test roofs is clear in three of the six areas only (2026-12-26, `docs/results/2026-12-26-one-zoom.md`).
+- **Next:** the fAIr model folder, which installs this library from its tag `v0.2.0` and uses the public `base-v2` weights on Hugging Face (pipeline, Dockerfile, STAC item, README, tests, sample).

@@ -6,8 +6,9 @@ import numpy as np
 import onnxruntime as ort
 import torch
 
-from fair_rooftop.model import RoofClassifier, export_onnx, pool_logits_torch
+from fair_rooftop.model import RoofClassifier, export_checkpoint, export_onnx, pool_logits_torch
 from fair_rooftop.postprocess import pool_logits, softmax
+from fair_rooftop.train import save_checkpoint
 
 
 def test_onnx_matches_torch_at_other_batch_size():
@@ -31,3 +32,19 @@ def test_onnx_matches_torch_at_other_batch_size():
 
     np.testing.assert_allclose(got, want, atol=1e-5)
     assert (got.argmax(1) == want.argmax(1)).all()
+
+
+def test_export_checkpoint_matches_torch(tmp_path):
+    torch.manual_seed(1)
+    model = RoofClassifier(pretrained=False).eval()
+    save_checkpoint(
+        {"model": model.state_dict(), "config": {}, "epoch": 0, "score": 0.0}, tmp_path / "best.pt"
+    )
+    export_checkpoint(tmp_path / "best.pt", tmp_path / "model.onnx")
+
+    session = ort.InferenceSession(tmp_path / "model.onnx", providers=["CPUExecutionProvider"])
+    x = torch.randn(2, 3, 224, 224)
+    with torch.no_grad():
+        want = model(x)
+    for got, expected in zip(session.run(None, {"image": x.numpy()}), want, strict=True):
+        assert np.abs(got - expected.numpy()).max() < 1e-4

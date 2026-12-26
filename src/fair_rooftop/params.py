@@ -1,7 +1,8 @@
 """Fixed values shared by training and serving (design doc §4 and §5)."""
 
 CLASSES = ("metal", "concrete", "tiles", "thatch", "sheeting", "other")  # index = label
-ZOOMS = (19, 20)
+ZOOMS = (19, 20)  # training
+SERVE_ZOOMS = (18, 19, 20)  # serving also takes 18, with a warning: fAIr's CI tests run on it
 
 # crop window: a square of SCALE x the roof's longest side, at least MIN_SIDE_M ground metres
 MIN_SIDE_M = 24.0

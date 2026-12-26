@@ -18,6 +18,7 @@ LIGHT_MODULES = [
     "fair_rooftop.dataset",
     "fair_rooftop.augment",
     "fair_rooftop.evaluate",
+    "fair_rooftop.area",
 ]
 
 
@@ -34,4 +35,4 @@ def test_light_modules_stay_light(mod):
 def test_version():
     import fair_rooftop
 
-    assert fair_rooftop.__version__ == "0.1.0"
+    assert fair_rooftop.__version__ == "0.2.0"

@@ -1,12 +1,16 @@
+import dataclasses
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from experiments import run, small_area
 from experiments.extract_crops import roof_items
+from fair_rooftop import train as train_mod
 from fair_rooftop.dataset import CacheWriter, RoofCache
 from fair_rooftop.params import ZOOMS
+from fair_rooftop.train import TrainConfig
 from fair_rooftop.window import chip_index
 from tests.toydata import TOY_ROOFS
 
@@ -41,12 +45,12 @@ def test_too_few_roofs_for_the_patches_raises():
 def test_val_split_holds_whole_blocks_and_keeps_the_class_shares():
     blocks = np.array(grid(4, 20))
     labels = np.tile([0] * 15 + [1] * 5, 16)
-    train, val = small_area.split_patch(blocks, labels, share=0.25, seed=0)
+    train, val = small_area.split_blocks(blocks, labels, share=0.25, seed=0)
     assert not set(blocks[train]) & set(blocks[val])
     assert len(train) + len(val) == len(blocks)
     assert len(val) == 80
     assert (labels[val] == 1).sum() == 20
-    again = small_area.split_patch(blocks, labels, share=0.25, seed=0)
+    again = small_area.split_blocks(blocks, labels, share=0.25, seed=0)
     assert np.array_equal(again[1], val)
 
 
@@ -85,6 +89,25 @@ def test_config_of_a_patch_is_the_committed_one_with_its_group():
     hot = run.load_config(small_area.CONFIG.with_name("hot-ft-v2.yaml"))["hyperparameters"]
     changed = {k for k in hot if hot[k] != conf["hyperparameters"][k]}
     assert changed == {"samples_per_epoch"}
+
+
+def test_finetune_fixes_the_recipe_of_the_config(monkeypatch):
+    want = TrainConfig.from_dict(run.load_config(small_area.CONFIG)["hyperparameters"])
+    seen = []
+    monkeypatch.setattr(train_mod, "train", lambda cfg, *a, **k: seen.append(cfg))
+    train_mod.finetune(
+        None,
+        None,
+        Path(want.init_from),
+        Path("out"),
+        epochs=want.epochs,
+        batch_size=want.batch_size,
+        learning_rate=want.head_lr,
+        seed=want.seed,
+    )
+    got = dataclasses.asdict(seen[0])
+    assert (got.pop("workers"), got.pop("keep_init")) == (0, True)  # the only two that differ
+    assert got == pytest.approx({k: v for k, v in dataclasses.asdict(want).items() if k in got})
 
 
 def test_a_written_config_reads_back_the_same(tmp_path):

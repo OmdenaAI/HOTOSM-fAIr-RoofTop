@@ -188,7 +188,7 @@ def cmd_eval(
 
     from fair_rooftop.dataset import RoofCache
     from fair_rooftop.evaluate import report
-    from fair_rooftop.model import RoofClassifier
+    from fair_rooftop.model import load_checkpoint
     from fair_rooftop.params import CLASSES
     from fair_rooftop.train import TrainConfig, evaluate_cache
 
@@ -197,10 +197,8 @@ def cmd_eval(
     if not path.exists():
         raise FileNotFoundError(f"no checkpoint {path}")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    state = torch.load(path, map_location=device, weights_only=True)
+    model, state = load_checkpoint(path, device)
     cfg = TrainConfig.from_dict(state["config"])
-    model = RoofClassifier(backbone=cfg.backbone, pretrained=False).to(device)
-    model.load_state_dict(state["model"])
     data = RoofCache.open(cache / group / split)
     amp = cfg.amp and device.type == "cuda"  # same arithmetic as the validation pass in training
 

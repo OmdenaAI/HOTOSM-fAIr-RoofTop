@@ -2,11 +2,13 @@ import ast
 import json
 from pathlib import Path
 
-NOTEBOOK = Path(__file__).parents[2] / "experiments" / "notebooks" / "colab_train.ipynb"
+import pytest
+
+NOTEBOOKS = Path(__file__).parents[2] / "experiments" / "notebooks"
 
 
-def code_cells():
-    nb = json.loads(NOTEBOOK.read_text())
+def code_cells(name="colab_train.ipynb"):
+    nb = json.loads((NOTEBOOKS / name).read_text())
     return [c for c in nb["cells"] if c["cell_type"] == "code"]
 
 
@@ -14,8 +16,9 @@ def python_only(source):
     return "\n".join(line for line in source.splitlines() if not line.lstrip().startswith(("!", "%")))
 
 
-def test_notebook_cells_compile():
-    cells = code_cells()
+@pytest.mark.parametrize("name", sorted(p.name for p in NOTEBOOKS.glob("*.ipynb")))
+def test_notebook_cells_compile(name):
+    cells = code_cells(name)
     assert cells
     for k, cell in enumerate(cells):
         compile(python_only("".join(cell["source"])), f"cell {k}", "exec")
@@ -61,3 +64,19 @@ def test_finetune_runs_are_compared_with_the_base_run():
     assert "experiments.run eval $BASE_RUN" in joined
     assert "experiments.run compare $BASE_RUN $RUN_ID" in joined
     assert "{BASE_RUN}-vs-{RUN_ID}.md" in joined
+
+
+def test_the_t4_cell_runs_the_highest_settings_of_the_design():
+    (cell,) = code_cells("colab_fair_area.ipynb")
+    source = "".join(cell["source"])
+    assert source.startswith('REPO_SHA = ""') and "assert REPO_SHA" in source
+    for setting in ("--epochs 50", "--batch-size 128", "--learning-rate 1e-3", "--val-ratio 0.5"):
+        assert setting in source
+
+
+def test_the_t4_cell_saves_every_run_on_drive_and_ends_with_the_report():
+    (cell,) = code_cells("colab_fair_area.ipynb")
+    lines = [line.rstrip() for line in cell["source"]]
+    assert lines[-1] == "!python -m $RUN --report 19"  # the highest settings, and six areas with three seeds
+    (out,) = (line for line in lines if line.startswith("OUT = "))
+    assert "--copy-to {DRIVE}/fair_area/{REPO_SHA[:7]}" in out  # results of another commit are not reused

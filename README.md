@@ -10,6 +10,23 @@ footprint (metal, concrete, tiles, thatch, sheeting, other). The plan is `docs/p
 - `experiments/`: one-off base-training code and the Colab notebook (not installed).
 - `docs/`: `plan.md` (the plan agreed with HOT), `design/` (design docs), `plans/` (implementation plans).
 
+## Using the library
+
+New in v0.2.0:
+
+- `serve.predict_session` returns the class as a number instead of a name (the index into `params.CLASSES`) and
+  also accepts zoom 18 chips, with a warning.
+- One area can be fine-tuned from its own zoom 19 or 20 chips and labelled footprints: `area.py` splits it and cuts
+  the crops, `train.finetune` trains from a base checkpoint. The design is
+  `docs/design/2026-12-26-fair-package-design.md`.
+
+```bash
+# prediction only, without torch; install onnxruntime as well to run the model
+pip install "fair-rooftop @ git+https://github.com/OmdenaAI/HOTOSM-fAIr-RoofTop@v0.2.0"
+# with training; `uv pip install` takes the CPU torch unless you add --no-sources
+pip install "fair-rooftop[train] @ git+https://github.com/OmdenaAI/HOTOSM-fAIr-RoofTop@v0.2.0"
+```
+
 ## Model code
 
 ```bash
@@ -41,7 +58,8 @@ request. Merged branches are kept, not deleted, as a record.
 | `feat/serving` | Prediction code for fAIr, confidence threshold, `base-v2` locked | Finished, merged into `dev` |
 | `exp/small-area` | Fine-tune test on small areas; serving checked with the real weights | Finished, merged into `dev` |
 | `feat/license` | MIT licence for the code | Finished, merged into `dev` |
-| `feat/results-notes` | base-v2 results: base val scores and the int8 check | Open pull request |
+| `feat/results-notes` | base-v2 results: base val scores and the int8 check | Finished, merged into `dev` |
+| `feat/fair-finetune` | Library v0.2.0: class numbers, zoom 18, fine-tuning one area at one zoom | Open pull request |
 
 New branches start from `dev` and are named by kind:
 

@@ -16,18 +16,9 @@ import math
 from multiprocessing import Pool
 from pathlib import Path
 
-from fair_rooftop.dataset import CONTEXT, CacheItem, CacheWriter
-from fair_rooftop.params import CLASSES, MIN_COVER, MIN_SIDE_M, SCALE, ZOOMS
-from fair_rooftop.window import (
-    bbox_center_lat,
-    bounds,
-    chip_index,
-    crop_window,
-    mosaic,
-    roof_cover,
-    roof_mask,
-    to_mercator,
-)
+from fair_rooftop.dataset import CacheWriter, roof_items
+from fair_rooftop.params import CLASSES, MIN_COVER
+from fair_rooftop.window import chip_index
 
 log = logging.getLogger(__name__)
 
@@ -48,27 +39,8 @@ def _plain(value):
     return value
 
 
-def roof_items(geom: dict, chips=None) -> tuple[list[CacheItem], float]:
-    """The cache items of one roof (one per zoom) and its lowest crop-window cover over the zooms."""
-    chips = _CHIPS if chips is None else chips
-    merc = to_mercator(geom)
-    merc_bounds = bounds(merc)
-    lat = bbox_center_lat(geom)
-    items, covers = [], []
-    for z in ZOOMS:
-        base = crop_window(merc_bounds, lat, z)
-        ctx = crop_window(merc_bounds, lat, z, MIN_SIDE_M * CONTEXT, SCALE * CONTEXT)
-        rgb, valid = mosaic(ctx, chips)
-        mask = roof_mask(merc, ctx)
-        y0, x0 = base.py0 - ctx.py0, base.px0 - ctx.px0
-        sl = (slice(y0, y0 + base.size), slice(x0, x0 + base.size))
-        covers.append(roof_cover(mask[sl], valid[sl]))
-        items.append(CacheItem(z, ctx, base, merc_bounds, lat, rgb, mask))
-    return items, min(covers)
-
-
 def _work(geom):
-    return roof_items(geom)
+    return roof_items(geom, _CHIPS)
 
 
 def build_cache(

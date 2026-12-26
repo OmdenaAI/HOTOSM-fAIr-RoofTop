@@ -39,6 +39,11 @@ def resolution(zoom: int) -> float:
     return 2 * ORIGIN / (TILE_SIZE * 2**zoom)
 
 
+def is_footprint(geom: dict | None) -> bool:
+    """Whether a geometry is a polygon with coordinates; serving and fine-tuning skip the rest."""
+    return bool(geom and geom["type"] in ("Polygon", "MultiPolygon") and geom["coordinates"])
+
+
 def _polygons(geom: dict) -> list:
     if geom["type"] == "Polygon":
         return [geom["coordinates"]]
@@ -48,9 +53,18 @@ def _polygons(geom: dict) -> list:
 
 
 def to_mercator(geom: dict) -> dict:
-    """GeoJSON Polygon or MultiPolygon from EPSG:4326 to EPSG:3857."""
+    """GeoJSON Polygon or MultiPolygon from EPSG:4326 to EPSG:3857.
+
+    Serving and fine-tuning both pass here, so this is where a file in metres is refused.
+    """
 
     def ring(coords):
+        for lon, lat, *_ in coords:
+            if not (-180 <= lon <= 180 and -90 <= lat <= 90):  # also true for nan
+                raise ValueError(
+                    "expected footprints in EPSG:4326, longitude first, then latitude, in degrees, "
+                    f"got ({lon}, {lat}): check the coordinate system and the order in the file"
+                )
         xs, ys = _TO_MERC.transform([c[0] for c in coords], [c[1] for c in coords])
         return [[float(x), float(y)] for x, y in zip(xs, ys, strict=True)]
 
@@ -112,15 +126,35 @@ def tile_box(win: Window) -> tuple[int, int, int, int]:
 _CHIP_NAME = re.compile(r"OAM-(\d+)-(\d+)-(\d+)\.tif$")
 
 
+def chip_tile(name: str) -> tuple[int, int, int] | None:
+    """(z, x, y) of a chip's file name, or None if it is not named OAM-{x}-{y}-{z}.tif."""
+    m = _CHIP_NAME.match(name)
+    if m is None:
+        return None
+    x, y, z = (int(v) for v in m.groups())
+    return z, x, y
+
+
 def chip_index(folder: Path) -> dict[tuple[int, int, int], Path]:
     """{(z, x, y): path} for the OAM-{x}-{y}-{z}.tif chips in a folder."""
     index = {}
     for path in Path(folder).iterdir():
-        m = _CHIP_NAME.match(path.name)
-        if m:
-            x, y, z = (int(v) for v in m.groups())
-            index[(z, x, y)] = path
+        tile = chip_tile(path.name)
+        if tile:
+            index[tile] = path
     return index
+
+
+def chips_zoom(chips: dict, folder: Path, allowed: tuple[int, ...]) -> int:
+    """The zoom of a folder's chips (`chip_index`), which must all be of one zoom, one of `allowed`."""
+    zooms = sorted({z for z, _, _ in chips})
+    if not zooms:
+        raise ValueError(f"no OAM-<x>-<y>-<z>.tif chips in {folder}")
+    if len(zooms) > 1:
+        raise ValueError(f"expected chips of one zoom in {folder}, got zooms {zooms}")
+    if zooms[0] not in allowed:
+        raise ValueError(f"zoom {zooms[0]} is not supported; use chips of one of the zooms {allowed}")
+    return zooms[0]
 
 
 def check_rgb8(src: rasterio.DatasetReader, path) -> None:

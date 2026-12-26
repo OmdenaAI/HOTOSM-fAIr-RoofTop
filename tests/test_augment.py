@@ -1,10 +1,9 @@
 import numpy as np
 import pytest
 
-from experiments.extract_crops import roof_items
 from fair_rooftop import augment
 from fair_rooftop.augment import augment_crop, colour_jitter, jittered_window, rotate_flip
-from fair_rooftop.dataset import CONTEXT, CacheWriter, RoofCache, make_sample
+from fair_rooftop.dataset import CONTEXT, CacheWriter, RoofCache, make_sample, roof_items
 from fair_rooftop.params import MIN_SIDE_M, SCALE
 from fair_rooftop.window import (
     Window,
