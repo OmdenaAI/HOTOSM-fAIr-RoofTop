@@ -62,19 +62,23 @@ Mappers should be able to run `base-v2` in fAIr and fine-tune it on their own ar
 
 | Key | Default | Range |
 |---|---|---|
-| `training.epochs` | 10 | 1 to 50 [P] |
-| `training.batch_size` | 64 | 1 to 128 [P] |
-| `training.learning_rate` | 3e-4 | 1e-5 to 1e-3 [P] |
-| `training.val_ratio` | 0.2 | 0.1 to 0.5 [P] |
+| `training.epochs` | 10 | 1 to 50 [V] |
+| `training.batch_size` | 64 | 1 to 128 [V] |
+| `training.learning_rate` | 3e-4 | 1e-5 to 1e-3 [V] |
+| `training.val_ratio` | 0.2 | 0.1 to 0.5 [V] |
 | `inference.confidence_threshold` | 0.5 | 0 to 1 |
 | `inference.buildings_geojson_uri` | "" | - |
+
+  [V] for the training ranges means: the four highest values ran together on a T4, on one area, and stopped early after
+  8 epochs (`docs/results/2026-12-26-one-zoom.md`). The lowest values were not tried.
 
 - **Scores in the item:** all 3,201 base test roofs at z19: accuracy 0.930, macro-F1 0.890. The README also gives the
   score without the 119 roofs the label review rejected (0.957, 0.940) and says why. My call: the plain score needs no
   explanation.
 - **Metrics:** `accuracy` and `macro_f1`. Per-class F1 is logged only for classes the held-out roofs have, because a
   0 for an absent class would read as a failure. My call.
-- **Fine-tune example:** one of the six HOT patches, chosen from the single-zoom rerun.
+- **Fine-tune example:** nairobi-3, one of the six HOT patches, chosen from the single-zoom rerun
+  (`docs/results/2026-12-26-one-zoom.md`).
 - **`splits.geojson`:** the z17 blocks of base train, val and test. [V] 456 blocks, none in two splits.
 
 ## Licences [V]
@@ -95,5 +99,5 @@ OSM labels are ODbL; the README says so next to the sample and the fine-tune exa
 - [V] CI's serving test asks for 2,809 buildings at z18. Timed on 304 of them (laptop, 2 threads): 99 ms per building in
   the model, 4 ms to crop, so about 276 s of the 600 s limit, before the OSM download. A CI machine at less than half
   this speed would fail. Timed again in the container.
-- [?] The six fine-tunes used both zooms. The rerun shows whether one zoom is enough.
-- [?] No T4 on this machine; that run is on Colab.
+- [V] One zoom is enough: six areas at zoom 19 with three seeds each beat `base-v2`, on a Colab T4
+  (`docs/results/2026-12-26-one-zoom.md`).

@@ -119,7 +119,7 @@ Each input polygon comes back with `roof_material` (the class number, see Classe
 2. **Fine-tune:** from the base weights, on HOT train, stopped on HOT val. If thatch F1 on base **val** falls by more than 0.05, fine-tune again with base roofs mixed in (replay). The decision uses val so that base test stays an unbiased measure of forgetting.
 3. **Ablations if time allows:** image token only (no mask), and 336 px input.
 
-**Settings in fAIr:** a mapper can change six: epochs, batch size, learning rate, validation share, confidence threshold and the footprints to use. Their defaults and ranges are in `docs/design/2026-12-26-fair-package-design.md`; the ranges of the four training settings are still [P].
+**Settings in fAIr:** a mapper can change six: epochs, batch size, learning rate, validation share, confidence threshold and the footprints to use. Their defaults and ranges are in `docs/design/2026-12-26-fair-package-design.md`; the four training ranges are [V]: their highest values ran together on a T4, on one area, and stopped early after 8 epochs (`docs/results/2026-12-26-one-zoom.md`).
 
 ## Risks and open points
 
@@ -129,5 +129,5 @@ Each input polygon comes back with `roof_material` (the class number, see Classe
 - **HOT's answers (2026-12-10):** the task type is `classification`; there is no "no data" class; low-confidence buildings are dropped; training runs on a Colab L4. The threshold is 0.50, set on base val (2026-12-24).
 - **No paper tests DINOv2 on 15–30 cm African roofs:** the model's real score is unknown until the base run.
 - **Locked (2026-12-24):** `base-v2` is the model fAIr ships (`docs/results/2026-12-22-base-v2.md`).
-- **Small-area fine-tune (2026-12-24):** about 250 roofs of one neighbourhood are enough to beat `base-v2` there, in six areas out of six (`docs/results/2026-12-24-small-area.md`).
+- **Small-area fine-tune (2026-12-24):** about 250 roofs of one neighbourhood are enough to beat `base-v2` there, in six areas out of six (`docs/results/2026-12-24-small-area.md`). One zoom is enough for it, as in a fAIr dataset (2026-12-26, `docs/results/2026-12-26-one-zoom.md`).
 - **Next:** the fAIr model folder, which installs this library from its tag `v0.2.0` and uses the public `base-v2` weights on Hugging Face (pipeline, Dockerfile, STAC item, README, tests, sample).
