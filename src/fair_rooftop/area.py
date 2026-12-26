@@ -19,8 +19,7 @@ from fair_rooftop.window import (
     chip_index,
     chip_tile,
     chips_zoom,
-    is_footprint,
-    to_mercator,
+    read_footprint,
     window_tiles,
 )
 
@@ -42,13 +41,14 @@ def _labelled_roofs(features: list[dict], zoom: int) -> list[LabelledRoof]:
     """The features that are footprints, in order; raises on a label that is not a class number."""
     roofs = []
     for n, feature in enumerate(features, start=1):
-        if not is_footprint(feature.get("geometry")):
+        merc = read_footprint(feature.get("geometry"), n)
+        if merc is None:
             continue
         label = (feature.get("properties") or {}).get("label")
         if label not in range(len(CLASSES)):
             known = ", ".join(f"{k} ({name})" for k, name in enumerate(CLASSES))
             raise ValueError(f"building {n} has label {label!r}; use one of {known}")
-        z, x, y = merc_block(bounds(to_mercator(feature["geometry"])), zoom).split("/")
+        z, x, y = merc_block(bounds(merc), zoom).split("/")
         roofs.append(LabelledRoof(feature, int(label), (int(z), int(x), int(y))))
     return roofs
 

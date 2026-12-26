@@ -17,12 +17,11 @@ from fair_rooftop.window import (
     chip_index,
     chips_zoom,
     crop_window,
-    is_footprint,
     mosaic,
+    read_footprint,
     roof_cover,
     roof_mask,
     tile_box,
-    to_mercator,
 )
 
 BATCH = 16
@@ -62,14 +61,13 @@ def _touches(win: Window, corners: np.ndarray) -> bool:
 
 
 def _sample(
-    geometry: dict, zoom: int, chips: dict, corners: np.ndarray
+    merc: dict, win: Window, chips: dict, corners: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, float] | None:
     """(model input, roof weights, cover) of one building: the crop the training cache holds.
 
-    None if the crop touches no chip: most of the buildings, when an area is served in blocks of chips.
+    `merc` is the building in EPSG:3857 and `win` its crop window. None if the crop touches no chip: most of
+    the buildings, when an area is served in blocks of chips.
     """
-    merc = to_mercator(geometry)
-    win = crop_window(bounds(merc), bbox_center_lat(geometry), zoom)
     if not _touches(win, corners):
         return None
     rgb, valid = mosaic(win, chips)
@@ -120,12 +118,14 @@ def predict_session(
     corners = np.array([(x, y) for _, x, y in chips]) * TILE_SIZE
     out, batch = [], []
     skipped = low_cover = 0
-    for feature in features:
+    for n, feature in enumerate(features, start=1):
         geometry = feature.get("geometry")
-        if not is_footprint(geometry):
+        merc = read_footprint(geometry, n)
+        if merc is None:
             skipped += 1
             continue
-        sample = _sample(geometry, zoom, chips, corners)
+        box, lat = bounds(merc), bbox_center_lat(geometry)
+        sample = _sample(merc, crop_window(box, lat, zoom), chips, corners)
         if sample is None or sample[-1] < MIN_COVER:
             low_cover += 1
             continue

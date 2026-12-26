@@ -8,6 +8,7 @@ from fair_rooftop.window import (
     bbox_center_lat,
     bounds,
     crop_window,
+    read_footprint,
     resolution,
     tile_box,
     to_mercator,
@@ -123,6 +124,59 @@ def test_coordinates_that_are_not_degrees_raise(bad):
 def test_the_ends_of_the_degree_ranges_are_legal():
     corners = [[-180, -90], [180, -90], [180, 90], [-180, 90], [-180, -90]]
     assert all(map(math.isfinite, bounds(to_mercator({"type": "Polygon", "coordinates": [corners]}))))
+
+
+@pytest.mark.parametrize(
+    "geom",
+    [
+        None,
+        "POINT (36.8 -1.28)",
+        [36.8, -1.28],
+        {},
+        {"coordinates": [square(36.8, -1.28, 8)]},
+        {"type": None, "coordinates": [square(36.8, -1.28, 8)]},
+        {"type": "Point", "coordinates": [36.8, -1.28]},
+        {"type": "GeometryCollection", "geometries": [poly(36.8, -1.28, 8)]},
+        {"type": "Polygon", "coordinates": []},
+        {"type": "Polygon"},
+    ],
+)
+def test_what_is_not_a_polygon_is_no_footprint(geom):
+    assert read_footprint(geom, 1) is None
+
+
+RING = square(36.8, -1.28, 8)
+UNREADABLE = {
+    "empty ring": ("Polygon", [[]]),
+    "empty parts": ("MultiPolygon", [[], [[]]]),
+    "a ring too few": ("Polygon", RING),
+    "a ring too many": ("Polygon", [[RING]]),
+    "a polygon named multi": ("MultiPolygon", [RING]),
+    "one number": ("Polygon", 36.8),
+    "one number, multi": ("MultiPolygon", 36.8),
+    "text": ("Polygon", "36.8 -1.28"),
+    "numbers as text": ("Polygon", [[[str(lon), str(lat)] for lon, lat in RING]]),
+    "no latitude": ("Polygon", [[[lon] for lon, _ in RING]]),
+    "null position": ("Polygon", [[*RING, None]]),
+    "null number": ("Polygon", [[*RING, [36.8, None]]]),
+}
+
+
+@pytest.mark.parametrize("case", list(UNREADABLE))
+def test_coordinates_that_cannot_be_read_name_the_building(case):
+    kind, coordinates = UNREADABLE[case]
+    with pytest.raises(ValueError) as error:
+        read_footprint({"type": kind, "coordinates": coordinates}, 7)
+    assert str(error.value) == (
+        f"building 7: cannot read the coordinates of this {kind}: expected rings of "
+        f"[longitude, latitude] pairs of numbers, got {str(coordinates)[:80]}"
+    )
+
+
+def test_an_empty_ring_beside_a_good_one_is_read():
+    whole = read_footprint({"type": "Polygon", "coordinates": [RING]}, 1)
+    holed = read_footprint({"type": "Polygon", "coordinates": [RING, []]}, 1)
+    assert bounds(holed) == bounds(whole)
 
 
 def test_bbox_center_lat():

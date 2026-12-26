@@ -162,7 +162,7 @@ def test_features_that_are_not_polygons_are_skipped(chips):
     given = buildings(TOY_ROOFS[:1])
     point = {"type": "Point", "coordinates": [36.8, -1.28]}
     empty = {"type": "Polygon", "coordinates": []}
-    for geometry in (point, None, empty):
+    for geometry in (point, None, empty, {"coordinates": [square(36.8, -1.28, 8)]}, "POINT (36.8 -1.28)"):
         given["features"].insert(0, {"type": "Feature", "properties": {}, "geometry": geometry})
     given["features"].insert(0, {"type": "Feature", "properties": {}})
     out = predict_session(LinearSession(), chips[20], given, threshold=0.0)
@@ -202,14 +202,21 @@ def test_buildings_inside_on_the_edge_and_outside_get_the_full_crop_answer(chips
     assert [(p["osm_id"], p["roof_material"], p["confidence"]) for p in got] == expected
 
 
-def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, monkeypatch, caplog):
-    cropped = []
+@pytest.fixture
+def cropped(monkeypatch):
+    """The windows that reach `mosaic`, which allocates their pixels; a huge one fails before that."""
+    windows = []
 
     def recording_mosaic(win, index):
-        cropped.append(win)
+        assert win.size < 10_000
+        windows.append(win)
         return mosaic(win, index)
 
     monkeypatch.setattr(serve, "mosaic", recording_mosaic)
+    return windows
+
+
+def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, cropped, caplog):
     outside = [
         {"geometry": {"type": "Polygon", "coordinates": [square(lon, lat, 10)]}}
         for lon, lat in ((10.0, 45.0), (36.8000, -1.2900), (36.8200, -1.2800))
@@ -220,6 +227,12 @@ def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, monkey
     assert cropped == [roof_windows(TOY_ROOFS[0])[20]]
     assert [f["properties"]["osm_id"] for f in out["features"]] == [103]
     assert "4 buildings: 1 classified, 3 without enough imagery, 0 not polygons" in caplog.text
+
+
+def test_a_broken_polygon_raises_with_its_number(chips):
+    broken = {"geometry": {"type": "Polygon", "coordinates": [[]]}}
+    with pytest.raises(ValueError, match=r"^building 2: cannot read the coordinates .*, got \[\[\]\]$"):
+        predict_session(LinearSession(), chips[20], buildings([TOY_ROOFS[0], broken]), threshold=0.0)
 
 
 @pytest.mark.parametrize(
@@ -243,7 +256,7 @@ def test_footprints_that_are_not_a_feature_collection_raise(chips, given, found)
 def test_footprints_in_metres_raise(chips):
     metres = {"geometry": to_mercator(TOY_ROOFS[0]["geometry"])}
     x, y = metres["geometry"]["coordinates"][0][0]
-    with pytest.raises(ValueError, match=rf"EPSG:4326.*degrees.*, got \({x}, {y}\)"):
+    with pytest.raises(ValueError, match=rf"^building 2: .*EPSG:4326.*degrees.*, got \({x}, {y}\)"):
         predict_session(LinearSession(), chips[20], buildings([TOY_ROOFS[1], metres]), threshold=0.0)
 
 

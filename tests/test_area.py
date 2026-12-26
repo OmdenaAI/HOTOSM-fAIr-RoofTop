@@ -171,11 +171,24 @@ def test_footprints_in_metres_raise(tmp_path):
     metres = roof(1, 0, 40)
     metres["geometry"] = to_mercator(metres["geometry"])
     x, y = metres["geometry"]["coordinates"][0][0]
-    message = rf"EPSG:4326.*degrees.*, got \({x}, {y}\)"
+    roofs = [roof(0, 0, 40), metres]
+    message = rf"^building 2: .*EPSG:4326.*degrees.*, got \({x}, {y}\)"
     with pytest.raises(ValueError, match=message):
-        split_chips(folder, [roof(0, 0, 40), metres], val_ratio=0.2, seed=0)
+        split_chips(folder, roofs, val_ratio=0.2, seed=0)
     with pytest.raises(ValueError, match=message):
-        build_area_cache(folder, [metres], names(block_chips(0, 0)), [], tmp_path / "train")
+        build_area_cache(folder, roofs, names(block_chips(0, 0)), [], tmp_path / "train")
+
+
+def test_a_broken_polygon_raises_with_its_number(tmp_path):
+    folder = name_chips(tmp_path / "chips", [(0, 0), (1, 0)])
+    broken = {"type": "Feature", "properties": {"label": 0}, "geometry": {"type": "Polygon"}}
+    broken["geometry"]["coordinates"] = [[]]
+    roofs = [roof(0, 0, 40), roof(1, 0, 40), broken]
+    message = r"^building 3: cannot read the coordinates .*, got \[\[\]\]$"
+    with pytest.raises(ValueError, match=message):
+        split_chips(folder, roofs, val_ratio=0.2, seed=0)
+    with pytest.raises(ValueError, match=message):
+        build_area_cache(folder, roofs, names(block_chips(0, 0)), [], tmp_path / "train")
 
 
 def test_roofs_off_the_chips_are_ignored_by_the_split(tmp_path):
@@ -197,6 +210,8 @@ def test_labels_that_are_not_polygons_are_skipped(tmp_path):
             None,
             {"type": "Point", "coordinates": [36.8, -1.28]},
             {"type": "Polygon", "coordinates": []},
+            {"coordinates": [square(36.8, -1.28, 8)]},
+            "POINT (36.8 -1.28)",
         )
     ]
     assert split_chips(folder, others + roofs, val_ratio=0.5, seed=0) == split
