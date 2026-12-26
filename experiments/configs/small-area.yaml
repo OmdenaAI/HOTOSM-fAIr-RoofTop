@@ -1,6 +1,8 @@
 # Fine-tune of the base model on one small area, as a fAIr mapper would do it: about 300 labelled roofs of one
 # neighbourhood, a fifth of them held out as val. experiments/small_area.py puts each patch's name in `group`.
 # The hot-ft-v2 recipe, fixed before any small-area run; only the epoch is shorter (each roof about 4 times).
+# fair_rooftop.train.finetune fixes the same recipe for fAIr, but for `workers: 0` and `keep_init: true`;
+# tests/experiments/test_small_area.py checks that the two agree.
 data:
   group: small-area
   train_split: train

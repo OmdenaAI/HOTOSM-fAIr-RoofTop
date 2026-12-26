@@ -1,7 +1,8 @@
 """Training loop (design doc §6): layer-decayed AdamW, cosine schedule, early stopping, resume.
 
 Fine-tuning starts from a checkpoint's weights (`init_from`) and may draw a share of each epoch from a replay
-set (`replay_fraction`)."""
+set (`replay_fraction`). `finetune` is the fixed recipe for one mapper's area; `score_checkpoint` scores the
+result and the base model alike."""
 
 import csv
 import dataclasses
@@ -18,12 +19,22 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
 from fair_rooftop.dataset import RoofCache, make_sample, plan_mixed
-from fair_rooftop.evaluate import macro_f1
-from fair_rooftop.model import BACKBONE, RoofClassifier, pool_logits_torch
+from fair_rooftop.evaluate import macro_f1, report
+from fair_rooftop.model import BACKBONE, RoofClassifier, load_checkpoint, pool_logits_torch
+from fair_rooftop.params import ZOOMS
 
 log = logging.getLogger(__name__)
 
-METRICS_FIELDS = ["epoch", "train_loss", "val_f1_z19", "val_f1_z20", "val_score", "lr_backbone", "seconds"]
+METRICS_FIELDS = [
+    "epoch",
+    "train_loss",
+    "val_loss",
+    "val_f1_z19",  # empty when the validation cache lacks the zoom
+    "val_f1_z20",
+    "val_score",
+    "lr_backbone",
+    "seconds",
+]
 
 
 @dataclass
@@ -48,6 +59,7 @@ class TrainConfig:
     val_batch_size: int = 128
     init_from: str | None = None  # checkpoint whose weights a fine-tune starts from (e.g. the base best.pt)
     replay_fraction: float = 0.0  # share of each epoch drawn from the replay cache
+    keep_init: bool = False  # score init_from's weights first, as epoch -1; best.pt keeps them until beaten
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrainConfig":
@@ -63,6 +75,8 @@ class TrainResult:
     best_epoch: int
     best_score: float
     epochs_run: int
+    train_losses: list[float]  # one per epoch, those before a resume included; NaN if metrics.csv has none
+    val_losses: list[float]
 
 
 def _layer_id(name: str, n_blocks: int) -> int:
@@ -129,29 +143,55 @@ def _autocast(device: torch.device, enabled: bool):
 
 
 @torch.no_grad()
-def evaluate_cache(model, cache: RoofCache, zoom: int, batch_size: int, device, amp: bool = False) -> dict:
-    """Macro-F1 of the plain (unaugmented) crops of every roof in a cache at one zoom, with every roof's
-    predicted class (`y_pred`) and its probability (`confidence`)."""
+def evaluate_cache(
+    model,
+    cache: RoofCache,
+    zoom: int,
+    batch_size: int,
+    device,
+    amp: bool = False,
+    label_smoothing: float = 0.0,
+) -> dict:
+    """Macro-F1 and mean cross-entropy (`loss`) of the plain (unaugmented) crops of every roof in a cache at
+    one zoom, with every roof's predicted class (`y_pred`) and its probability (`confidence`)."""
     device = torch.device(device)
     model.eval()
-    preds, confs = [], []
+    preds, confs, loss_sum = [], [], 0.0
     for start in range(0, cache.n_roofs, batch_size):
         samples = [make_sample(cache, i, zoom) for i in range(start, min(start + batch_size, cache.n_roofs))]
         image = torch.from_numpy(np.stack([s[0] for s in samples])).to(device)
         weights = torch.from_numpy(np.stack([s[1] for s in samples])).to(device)
         with _autocast(device, amp):
             cls, tok = model(image)
-        conf, pred = pool_logits_torch(cls.float(), tok.float(), weights).softmax(1).max(1)
+        logits = pool_logits_torch(cls.float(), tok.float(), weights)
+        label = torch.tensor([s[2] for s in samples], device=device)
+        loss_sum += F.cross_entropy(logits, label, label_smoothing=label_smoothing, reduction="sum").item()
+        conf, pred = logits.softmax(1).max(1)
         preds.append(pred.cpu().numpy())
         confs.append(conf.cpu().numpy())
     y_pred = np.concatenate(preds) if preds else np.zeros(0, np.int64)
     confidence = np.concatenate(confs) if confs else np.zeros(0, np.float32)
     return {
         "macro_f1": macro_f1(cache.labels, y_pred),
+        "loss": loss_sum / max(1, cache.n_roofs),
         "y_true": cache.labels,
         "y_pred": y_pred,
         "confidence": confidence,
     }
+
+
+def _evaluate_zooms(model, cache: RoofCache, cfg: TrainConfig, device, amp: bool) -> dict[int, dict]:
+    """`evaluate_cache` at every zoom the cache has, with the training loss."""
+    if not cache.n_roofs:
+        raise ValueError(f"the crop cache {cache.root} has no roofs, so there is nothing to score on")
+    return {
+        zoom: evaluate_cache(model, cache, zoom, cfg.val_batch_size, device, amp, cfg.label_smoothing)
+        for zoom in cache.zooms
+    }
+
+
+def _zoom_mean(by_zoom: dict[int, dict], key: str) -> float:
+    return float(np.mean([r[key] for r in by_zoom.values()]))
 
 
 def _truncate_metrics(path: Path, last_epoch: int) -> None:
@@ -176,6 +216,25 @@ def _append_metrics(path: Path, row: dict) -> None:
         writer.writerow(row)
 
 
+def _read_losses(path: Path, epochs: int) -> tuple[list[float], list[float]]:
+    """The training and validation loss of the first `epochs` epochs from metrics.csv, which also has the
+    epochs before a resume. NaN where it has none: `val_loss` is newer than some runs."""
+    rows = {}
+    if path.exists():
+        with open(path, newline="") as f:
+            rows = {int(r["epoch"]): r for r in csv.DictReader(f)}
+
+    def column(name: str) -> list[float]:
+        return [float(rows.get(epoch, {}).get(name) or "nan") for epoch in range(epochs)]
+
+    return column("train_loss"), column("val_loss")
+
+
+def _save_best(path: Path, model: RoofClassifier, cfg: TrainConfig, epoch: int, score: float) -> None:
+    state = {"model": model.state_dict(), "config": dataclasses.asdict(cfg), "epoch": epoch, "score": score}
+    save_checkpoint(state, path)
+
+
 def train(
     cfg: TrainConfig,
     train_cache: RoofCache,
@@ -186,9 +245,19 @@ def train(
 ) -> TrainResult:
     """Train, keeping last.pt (resumable) and best.pt (best val score) in out_dir; resumes from last.pt.
     A new run starts from `cfg.init_from`'s weights when set (optimizer, schedule and epochs start fresh);
-    `cfg.replay_fraction` of each epoch is drawn from `replay_cache`."""
-    if cfg.replay_fraction > 0 and replay_cache is None:
-        raise ValueError("replay_fraction > 0 needs a replay cache")
+    `cfg.replay_fraction` of each epoch is drawn from `replay_cache`. Crops are drawn at the zooms of
+    `train_cache`; the score is the macro-F1 on `val_cache`, averaged over its zooms."""
+    if cfg.replay_fraction > 0:
+        if replay_cache is None:
+            raise ValueError("replay_fraction > 0 needs a replay cache")
+        lacking = sorted(set(train_cache.zooms) - set(replay_cache.zooms))
+        if lacking:
+            raise ValueError(
+                f"the replay cache {replay_cache.root} has no crops at zoom {lacking[0]}, which the training "
+                f"cache has: build it again with zooms {train_cache.zooms}"
+            )
+    if cfg.keep_init and not cfg.init_from:
+        raise ValueError("keep_init keeps the weights of a checkpoint: set init_from to that checkpoint")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -212,7 +281,7 @@ def train(
     warmup_steps = cfg.warmup_epochs * steps_per_epoch
 
     start_epoch, best_score, best_epoch, bad_epochs = 0, -math.inf, -1, 0
-    last_path = out_dir / "last.pt"
+    last_path, best_path, metrics_path = (out_dir / n for n in ("last.pt", "best.pt", "metrics.csv"))
     if last_path.exists():
         state = torch.load(last_path, map_location=device, weights_only=True)
         model.load_state_dict(state["model"])
@@ -220,15 +289,18 @@ def train(
         scaler.load_state_dict(state["scaler"])
         start_epoch = state["epoch"] + 1
         best_score, best_epoch, bad_epochs = state["best_score"], state["best_epoch"], state["bad_epochs"]
-        best_path = out_dir / "best.pt"
         if best_path.exists():  # best.pt is written before last.pt and may be newer
             best = torch.load(best_path, map_location="cpu", weights_only=True)
             if best["score"] > best_score:
                 best_score, best_epoch = best["score"], best["epoch"]
-        _truncate_metrics(out_dir / "metrics.csv", state["epoch"])
     elif cfg.init_from:
         model.load_state_dict(torch.load(cfg.init_from, map_location=device, weights_only=True)["model"])
         log.info("starting from the weights of %s", cfg.init_from)
+        if cfg.keep_init:
+            best_score = _zoom_mean(_evaluate_zooms(model, val_cache, cfg, device, amp), "macro_f1")
+            _save_best(best_path, model, cfg, best_epoch, best_score)
+            log.info("their val macro-F1 is %.4f; an epoch must beat it to replace them", best_score)
+    _truncate_metrics(metrics_path, start_epoch - 1)
 
     epoch = start_epoch - 1
     for epoch in range(start_epoch, cfg.epochs):
@@ -239,7 +311,13 @@ def train(
         model.train()
         replay_labels = replay_cache.labels if replay_cache is not None else None
         plan = plan_mixed(
-            train_cache.labels, replay_labels, cfg.samples_per_epoch, cfg.replay_fraction, cfg.seed, epoch
+            train_cache.labels,
+            replay_labels,
+            cfg.samples_per_epoch,
+            cfg.replay_fraction,
+            cfg.seed,
+            epoch,
+            train_cache.zooms,
         )
         loader = DataLoader(
             _PlanDataset([train_cache, replay_cache], plan, cfg.seed, epoch),
@@ -264,29 +342,20 @@ def train(
             scaler.update()
             losses.append(loss.item())
 
-        f19 = evaluate_cache(model, val_cache, 19, cfg.val_batch_size, device, amp)["macro_f1"]
-        f20 = evaluate_cache(model, val_cache, 20, cfg.val_batch_size, device, amp)["macro_f1"]
-        score = (f19 + f20) / 2
+        val = _evaluate_zooms(model, val_cache, cfg, device, amp)
+        score = _zoom_mean(val, "macro_f1")
         if score > best_score + cfg.min_delta:
             best_score, best_epoch, bad_epochs = score, epoch, 0
-            save_checkpoint(
-                {
-                    "model": model.state_dict(),
-                    "config": dataclasses.asdict(cfg),
-                    "epoch": epoch,
-                    "score": score,
-                },
-                out_dir / "best.pt",
-            )
+            _save_best(best_path, model, cfg, epoch, score)
         else:
             bad_epochs += 1
         _append_metrics(
-            out_dir / "metrics.csv",
+            metrics_path,
             {
                 "epoch": epoch,
                 "train_loss": float(np.mean(losses)) if losses else float("nan"),
-                "val_f1_z19": f19,
-                "val_f1_z20": f20,
+                "val_loss": _zoom_mean(val, "loss"),
+                **{f"val_f1_z{zoom}": val[zoom]["macro_f1"] for zoom in ZOOMS if zoom in val},
                 "val_score": score,
                 "lr_backbone": optimizer.param_groups[top_group]["lr"],
                 "seconds": round(time.time() - t0, 1),
@@ -306,14 +375,75 @@ def train(
             last_path,
         )
         log.info(
-            "epoch %d: loss %.4f, val macro-F1 z19 %.4f z20 %.4f (score %.4f; best %.4f, epoch %d) %.0f s",
+            "epoch %d: loss %.4f, val macro-F1 %s (score %.4f; best %.4f, epoch %d) %.0f s",
             epoch,
             float(np.mean(losses)) if losses else float("nan"),
-            f19,
-            f20,
+            " ".join(f"z{zoom} {r['macro_f1']:.4f}" for zoom, r in val.items()),
             score,
             best_score,
             best_epoch,
             time.time() - t0,
         )
-    return TrainResult(best_epoch=best_epoch, best_score=float(best_score), epochs_run=epoch + 1)
+    train_losses, val_losses = _read_losses(metrics_path, epoch + 1)
+    return TrainResult(
+        best_epoch=best_epoch,
+        best_score=float(best_score),
+        epochs_run=epoch + 1,
+        train_losses=train_losses,
+        val_losses=val_losses,
+    )
+
+
+def finetune(
+    train_cache: RoofCache,
+    val_cache: RoofCache,
+    init_from: Path,
+    out_dir: Path,
+    *,
+    epochs: int,
+    batch_size: int,
+    learning_rate: float,
+    seed: int,
+    device: str | None = None,
+) -> TrainResult:
+    """Fine-tune the checkpoint `init_from` on one mapper's area, with the recipe tested in
+    experiments/configs/small-area.yaml; `learning_rate` is the heads', the backbone gets a thirtieth.
+
+    <out_dir>/best.pt holds the best epoch's weights, or `init_from`'s own if no epoch scores higher on
+    `val_cache` (`best_epoch` is then -1). A run that was cut off resumes, so give each new run its own
+    `out_dir`.
+    """
+    cfg = TrainConfig(
+        epochs=epochs,
+        batch_size=batch_size,
+        samples_per_epoch=1000,
+        backbone_lr=learning_rate / 30,
+        head_lr=learning_rate,
+        layer_decay=0.75,
+        weight_decay=0.05,
+        warmup_epochs=1,
+        label_smoothing=0.1,
+        drop_path=0.1,
+        patience=3,
+        seed=seed,
+        workers=0,  # fAIr's container has 64 MB of shared memory, too little for loader workers
+        pretrained=False,  # the weights come from init_from
+        init_from=str(init_from),
+        keep_init=True,
+    )
+    return train(cfg, train_cache, val_cache, out_dir, device)
+
+
+def score_checkpoint(checkpoint: Path, cache: RoofCache, device: str | None = None) -> dict[str, float]:
+    """`accuracy`, `macro_f1` and `<class>_f1` of a checkpoint on the plain crops of a cache, averaged over
+    the cache's zooms. Only classes that the cache's roofs have get an F1."""
+    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    model, state = load_checkpoint(checkpoint, device)
+    cfg = TrainConfig.from_dict(state["config"])
+    amp = cfg.amp and device.type == "cuda"  # same arithmetic as the validation pass in training
+    by_zoom = {}
+    for zoom, r in _evaluate_zooms(model, cache, cfg, device, amp).items():
+        rep = report(r["y_true"], r["y_pred"])
+        f1 = {f"{name}_f1": c["f1"] for name, c in rep["classes"].items() if c["support"]}
+        by_zoom[zoom] = {"accuracy": rep["accuracy"], "macro_f1": rep["macro_f1"], **f1}
+    return {key: _zoom_mean(by_zoom, key) for key in by_zoom[cache.zooms[0]]}

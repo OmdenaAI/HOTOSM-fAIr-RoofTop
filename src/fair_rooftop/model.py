@@ -1,5 +1,6 @@
 """DINOv2 ViT-S/14 with registers and a mask-pooled linear head (design doc §4)."""
 
+from pathlib import Path
 from typing import BinaryIO
 
 import timm
@@ -50,6 +51,14 @@ def pool_logits_torch(cls_logits: Tensor, token_logits: Tensor, weights: Tensor)
     return cls_logits + pooled
 
 
+def load_checkpoint(path: Path, device: str | torch.device = "cpu") -> tuple[RoofClassifier, dict]:
+    """The model of a best.pt or last.pt in eval mode, and the whole checkpoint (`config`, `epoch`, ...)."""
+    state = torch.load(path, map_location=device, weights_only=True)
+    model = RoofClassifier(backbone=state["config"].get("backbone", BACKBONE), pretrained=False).to(device)
+    model.load_state_dict(state["model"])
+    return model.eval(), state
+
+
 def export_onnx(model: RoofClassifier, f: str | BinaryIO, opset: int = 18) -> None:
     """ONNX graph for fAIr: input `image` (N, 3, H, W) float32, outputs `cls_logits` and `token_logits`.
 
@@ -71,3 +80,9 @@ def export_onnx(model: RoofClassifier, f: str | BinaryIO, opset: int = 18) -> No
         )
     finally:
         model.train(was_training)
+
+
+def export_checkpoint(checkpoint: Path, path: Path) -> None:
+    """Write a checkpoint's model to `path` as ONNX (`export_onnx`)."""
+    model, _ = load_checkpoint(checkpoint)
+    export_onnx(model, str(path))

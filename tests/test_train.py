@@ -2,13 +2,25 @@ import csv
 import math
 import pickle
 
+import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Subset
 
 from fair_rooftop import train as train_mod
-from fair_rooftop.dataset import CacheWriter, RoofCache, roof_items
-from fair_rooftop.model import RoofClassifier
-from fair_rooftop.train import TrainConfig, lr_factor, param_groups, save_checkpoint, train
+from fair_rooftop.dataset import CacheWriter, RoofCache, make_sample, roof_items
+from fair_rooftop.model import RoofClassifier, pool_logits_torch
+from fair_rooftop.params import CLASSES, ZOOMS
+from fair_rooftop.train import (
+    TrainConfig,
+    finetune,
+    lr_factor,
+    param_groups,
+    save_checkpoint,
+    score_checkpoint,
+    train,
+)
 from fair_rooftop.window import chip_index
 from tests.toydata import TOY_ROOFS
 
@@ -24,15 +36,19 @@ TINY = dict(
 )
 
 
+def write_cache(toy_set, root, zooms=ZOOMS, n_classes=4):
+    chips = chip_index(toy_set / "oam")
+    w = CacheWriter(root, zooms)
+    for k, roof in enumerate(TOY_ROOFS):
+        items, _ = roof_items(roof["geometry"], chips, zooms)
+        w.add({"roof_id": roof["roof_id"]}, k % n_classes, items)
+    w.close()
+    return RoofCache.open(root)
+
+
 @pytest.fixture
 def toy_cache(toy_set, tmp_path):
-    chips = chip_index(toy_set / "oam")
-    w = CacheWriter(tmp_path / "cache")
-    for k, roof in enumerate(TOY_ROOFS):
-        items, _ = roof_items(roof["geometry"], chips)
-        w.add({"roof_id": roof["roof_id"]}, k % 4, items)
-    w.close()
-    return RoofCache.open(tmp_path / "cache")
+    return write_cache(toy_set, tmp_path / "cache")
 
 
 def read_metrics(path):
@@ -82,6 +98,7 @@ def test_train_writes_outputs(toy_cache, tmp_path):
     assert set(rows[0]) == {
         "epoch",
         "train_loss",
+        "val_loss",
         "val_f1_z19",
         "val_f1_z20",
         "val_score",
@@ -218,3 +235,184 @@ def test_replay_trains_on_both_caches(toy_cache, tmp_path, monkeypatch):
     cfg = TrainConfig(**{**TINY, "epochs": 1, "samples_per_epoch": 16}, replay_fraction=0.5)
     train(cfg, toy_cache, toy_cache, tmp_path / "r", device="cpu", replay_cache=replay)
     assert seen.count(id(replay)) == 8 and seen.count(id(toy_cache)) == 8
+
+
+def test_base_training_unchanged(toy_cache, tmp_path):
+    """The numbers of this run before fine-tuning on one area was added."""
+    result = train(TrainConfig(**{**TINY, "epochs": 3}), toy_cache, toy_cache, tmp_path / "run", device="cpu")
+    assert (result.best_epoch, result.epochs_run) == (0, 3)
+    assert result.best_score == pytest.approx(4 / 15)
+    rows = read_metrics(tmp_path / "run" / "metrics.csv")
+    assert [float(r["val_f1_z19"]) for r in rows] == pytest.approx([4 / 15] * 3)
+    assert [float(r["val_f1_z20"]) for r in rows] == pytest.approx([4 / 15, 1 / 12, 1 / 12])
+    assert [float(r["val_score"]) for r in rows] == pytest.approx([4 / 15, 0.175, 0.175])
+    assert [float(r["train_loss"]) for r in rows] == pytest.approx([1.87195, 1.39568, 1.86393], rel=1e-3)
+
+
+def test_resumes_a_run_from_before_val_loss(toy_cache, tmp_path):
+    out = tmp_path / "run"
+    train(TrainConfig(**{**TINY, "epochs": 1}), toy_cache, toy_cache, out, device="cpu")
+    old = [{k: v for k, v in r.items() if k != "val_loss"} for r in read_metrics(out / "metrics.csv")]
+    with open(out / "metrics.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(old[0]))
+        writer.writeheader()
+        writer.writerows(old)
+    result = train(TrainConfig(**TINY), toy_cache, toy_cache, out, device="cpu")
+    rows = read_metrics(out / "metrics.csv")
+    assert {k: rows[0][k] for k in old[0]} == old[0] and rows[0]["val_loss"] == ""
+    assert result.train_losses == [float(r["train_loss"]) for r in rows]
+    assert math.isnan(result.val_losses[0]) and math.isfinite(result.val_losses[1])
+
+
+def test_a_run_restarted_without_a_checkpoint_drops_old_metrics(toy_cache, tmp_path):
+    out = tmp_path / "run"
+    out.mkdir()
+    # an older version was stopped between the first metrics row and the first last.pt
+    (out / "metrics.csv").write_text(
+        "epoch,train_loss,val_f1_z19,val_f1_z20,val_score,lr_backbone,seconds\n0,9.0,0.1,0.1,0.1,1e-5,3.0\n"
+    )
+    result = train(TrainConfig(**{**TINY, "epochs": 1}), toy_cache, toy_cache, out, device="cpu")
+    (row,) = read_metrics(out / "metrics.csv")
+    assert result.train_losses == [float(row["train_loss"])] and result.train_losses != [9.0]
+    assert result.val_losses == [float(row["val_loss"])]
+
+
+def test_losses_have_one_value_per_epoch(toy_cache, tmp_path):
+    out = tmp_path / "run"
+    first = train(TrainConfig(**{**TINY, "epochs": 1}), toy_cache, toy_cache, out, device="cpu")
+    assert len(first.train_losses) == len(first.val_losses) == 1
+    result = train(TrainConfig(**TINY), toy_cache, toy_cache, out, device="cpu")  # resumed
+    assert len(result.train_losses) == len(result.val_losses) == 2
+    assert result.train_losses[:1] == first.train_losses and result.val_losses[:1] == first.val_losses
+    assert all(math.isfinite(v) for v in result.train_losses + result.val_losses)
+
+
+def test_val_loss_is_the_training_loss_on_the_plain_crops(toy_cache, tmp_path):
+    base, path = _saved_base(tmp_path)
+    cfg = TrainConfig(**{**FROZEN, "val_batch_size": 3}, init_from=str(path))
+    result = train(cfg, toy_cache, toy_cache, tmp_path / "ft", device="cpu")
+    model = RoofClassifier(pretrained=False).eval()
+    model.load_state_dict(base)
+    losses = []
+    for zoom in ZOOMS:
+        samples = [make_sample(toy_cache, i, zoom) for i in range(toy_cache.n_roofs)]
+        image, weights = (torch.from_numpy(np.stack([s[k] for s in samples])) for k in (0, 1))
+        with torch.no_grad():
+            logits = pool_logits_torch(*model(image), weights)
+        label = torch.tensor([s[2] for s in samples])
+        losses.append(F.cross_entropy(logits, label, label_smoothing=cfg.label_smoothing).item())
+    assert result.val_losses == [pytest.approx(sum(losses) / 2, rel=1e-4)]
+
+
+@pytest.mark.parametrize("zoom", ZOOMS)
+def test_one_zoom_cache_trains(toy_set, tmp_path, zoom):
+    cache = write_cache(toy_set, tmp_path / "cache", zooms=(zoom,))
+    result = train(TrainConfig(**{**TINY, "epochs": 1}), cache, cache, tmp_path / "run", device="cpu")
+    (row,) = read_metrics(tmp_path / "run" / "metrics.csv")
+    other = {19: 20, 20: 19}[zoom]
+    assert float(row[f"val_f1_z{zoom}"]) == float(row["val_score"]) == result.best_score
+    assert row[f"val_f1_z{other}"] == ""
+
+
+def test_one_class_area_trains(toy_set, tmp_path):
+    cache = write_cache(toy_set, tmp_path / "cache", zooms=(19,), n_classes=1)
+    _, path = _saved_base(tmp_path)
+    cfg = TrainConfig(**TINY, init_from=str(path), keep_init=True)
+    result = train(cfg, cache, cache, tmp_path / "run", device="cpu")
+    assert all(math.isfinite(v) for v in [result.best_score, *result.train_losses, *result.val_losses])
+    scores = score_checkpoint(tmp_path / "run" / "best.pt", cache, device="cpu")
+    assert set(scores) == {"accuracy", "macro_f1", "metal_f1"}
+    assert all(math.isfinite(v) for v in scores.values())
+
+
+def test_a_replay_cache_must_have_the_training_zooms(toy_set, toy_cache, tmp_path):
+    replay = write_cache(toy_set, tmp_path / "replay", zooms=(19,))
+    cfg = TrainConfig(**TINY, replay_fraction=0.5)
+    with pytest.raises(ValueError, match="replay cache .* zoom 20"):
+        train(cfg, toy_cache, toy_cache, tmp_path / "run", device="cpu", replay_cache=replay)
+
+
+def test_keep_init_needs_init_from(toy_cache, tmp_path):
+    with pytest.raises(ValueError, match="init_from"):
+        train(TrainConfig(**TINY, keep_init=True), toy_cache, toy_cache, tmp_path / "run", device="cpu")
+
+
+@pytest.fixture
+def short_epochs(monkeypatch):
+    """Cuts every epoch to its first batch of 4; returns the settings each DataLoader was made with."""
+    seen = []
+
+    def loader(dataset, **settings):
+        seen.append(settings)
+        return DataLoader(Subset(dataset, range(4)), **settings)
+
+    monkeypatch.setattr(train_mod, "DataLoader", loader)
+    return seen
+
+
+def test_base_kept_when_nothing_beats_it(toy_cache, tmp_path, short_epochs):
+    base, path = _saved_base(tmp_path)
+    out = tmp_path / "ft"
+    settings = dict(epochs=5, batch_size=4, learning_rate=0.0, seed=1, device="cpu")
+    result = finetune(toy_cache, toy_cache, path, out, **settings)
+    assert result.best_epoch == -1
+    assert result.epochs_run == len(result.train_losses) == len(result.val_losses) == 3  # patience 3
+    best = torch.load(out / "best.pt", weights_only=True)
+    assert best["epoch"] == -1 and best["score"] == result.best_score
+    assert best["model"].keys() == base.keys()
+    assert all(torch.equal(best["model"][k], base[k]) for k in base)
+    assert score_checkpoint(out / "best.pt", toy_cache, "cpu") == score_checkpoint(path, toy_cache, "cpu")
+    assert finetune(toy_cache, toy_cache, path, out, **settings) == result  # finished: nothing is trained
+
+
+def test_an_epoch_that_beats_the_base_replaces_it(toy_cache, tmp_path, short_epochs, monkeypatch):
+    base, path = _saved_base(tmp_path)
+    scores = iter([0.5, 0.4, 0.6])  # the base, then two epochs
+    real = train_mod.evaluate_cache
+    monkeypatch.setattr(
+        train_mod,
+        "evaluate_cache",
+        lambda model, cache, zoom, *a, **k: (
+            real(model, cache, zoom, *a, **k) | {"macro_f1": next(scores) if zoom == 19 else 0.5}
+        ),
+    )
+    out = tmp_path / "ft"
+    result = finetune(
+        toy_cache, toy_cache, path, out, epochs=2, batch_size=4, learning_rate=1e-3, seed=1, device="cpu"
+    )
+    assert (result.best_epoch, result.best_score) == (1, pytest.approx(0.55))
+    best = torch.load(out / "best.pt", weights_only=True)
+    assert best["epoch"] == 1
+    assert not torch.equal(best["model"]["cls_head.weight"], base["cls_head.weight"])
+
+
+def test_finetune_uses_no_workers(toy_cache, tmp_path, short_epochs):
+    _, path = _saved_base(tmp_path)
+    finetune(
+        toy_cache,
+        toy_cache,
+        path,
+        tmp_path / "ft",
+        epochs=1,
+        batch_size=4,
+        learning_rate=1e-4,
+        seed=1,
+        device="cpu",
+    )
+    assert [s["num_workers"] for s in short_epochs] == [0]
+
+
+def test_score_lists_only_present_classes(toy_cache, tmp_path):
+    result = train(TrainConfig(**{**TINY, "epochs": 1}), toy_cache, toy_cache, tmp_path / "run", device="cpu")
+    scores = score_checkpoint(tmp_path / "run" / "best.pt", toy_cache, device="cpu")
+    f1 = [scores[f"{c}_f1"] for c in CLASSES[:4]]
+    assert set(scores) == {"accuracy", "macro_f1", *(f"{c}_f1" for c in CLASSES[:4])}
+    assert scores["macro_f1"] == result.best_score == pytest.approx(sum(f1) / 4)
+    assert 0 <= scores["accuracy"] <= 1
+
+
+def test_scoring_a_cache_without_roofs_raises(tmp_path):
+    _, path = _saved_base(tmp_path)
+    CacheWriter(tmp_path / "empty").close()
+    with pytest.raises(ValueError, match="no roofs"):
+        score_checkpoint(path, RoofCache.open(tmp_path / "empty"), device="cpu")

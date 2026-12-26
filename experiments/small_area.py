@@ -127,14 +127,12 @@ def _val_scores(checkpoint: Path, val: RoofCache) -> dict[int, float]:
     """macro-F1 of a checkpoint on a patch's val at each zoom."""
     import torch
 
-    from fair_rooftop.model import RoofClassifier
+    from fair_rooftop.model import load_checkpoint
     from fair_rooftop.train import TrainConfig, evaluate_cache
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    state = torch.load(checkpoint, map_location=device, weights_only=True)
+    model, state = load_checkpoint(checkpoint, device)
     cfg = TrainConfig.from_dict(state["config"])
-    model = RoofClassifier(backbone=cfg.backbone, pretrained=False).to(device)
-    model.load_state_dict(state["model"])
     amp = cfg.amp and device.type == "cuda"
     return {z: evaluate_cache(model, val, z, cfg.val_batch_size, device, amp)["macro_f1"] for z in ZOOMS}
 
