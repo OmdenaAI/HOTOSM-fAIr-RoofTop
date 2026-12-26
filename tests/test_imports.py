@@ -18,6 +18,7 @@ LIGHT_MODULES = [
     "fair_rooftop.dataset",
     "fair_rooftop.augment",
     "fair_rooftop.evaluate",
+    "fair_rooftop.area",
 ]
 
 

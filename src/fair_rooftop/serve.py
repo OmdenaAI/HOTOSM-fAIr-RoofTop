@@ -13,7 +13,9 @@ from fair_rooftop.window import (
     bbox_center_lat,
     bounds,
     chip_index,
+    chips_zoom,
     crop_window,
+    is_footprint,
     mosaic,
     roof_cover,
     roof_mask,
@@ -23,22 +25,6 @@ from fair_rooftop.window import (
 BATCH = 16
 
 log = logging.getLogger(__name__)
-
-
-def chips_zoom(chips: dict, folder: Path, allowed: tuple[int, ...]) -> int:
-    """The zoom of a folder's chips (`chip_index`), which must all be of one zoom, one of `allowed`."""
-    zooms = sorted({z for z, _, _ in chips})
-    if not zooms:
-        raise ValueError(f"no OAM-<x>-<y>-<z>.tif chips in {folder}")
-    if len(zooms) > 1:
-        raise ValueError(f"expected chips of one zoom in {folder}, got zooms {zooms}")
-    if zooms[0] not in allowed:
-        raise ValueError(f"zoom {zooms[0]} is not supported; use chips of one of the zooms {allowed}")
-    return zooms[0]
-
-
-def _is_footprint(geometry: dict | None) -> bool:
-    return bool(geometry and geometry["type"] in ("Polygon", "MultiPolygon") and geometry["coordinates"])
 
 
 def _sample(geometry: dict, zoom: int, chips: dict) -> tuple[np.ndarray, np.ndarray, float]:
@@ -85,7 +71,7 @@ def predict_session(
     if zoom not in ZOOMS:
         trained = " or ".join(str(z) for z in ZOOMS)
         log.warning(
-            "zoom %d: answers are less reliable, the model was not trained on it; use zoom %s chips if you can",
+            "zoom %d: not a training zoom, so answers are less reliable; use zoom %s chips if you can",
             zoom,
             trained,
         )
@@ -93,7 +79,7 @@ def predict_session(
     skipped = low_cover = 0
     for feature in buildings["features"]:
         geometry = feature["geometry"]
-        if not _is_footprint(geometry):
+        if not is_footprint(geometry):
             skipped += 1
             continue
         image, weights, cover = _sample(geometry, zoom, chips)

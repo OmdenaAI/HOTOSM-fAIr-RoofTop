@@ -41,12 +41,12 @@ def test_too_few_roofs_for_the_patches_raises():
 def test_val_split_holds_whole_blocks_and_keeps_the_class_shares():
     blocks = np.array(grid(4, 20))
     labels = np.tile([0] * 15 + [1] * 5, 16)
-    train, val = small_area.split_patch(blocks, labels, share=0.25, seed=0)
+    train, val = small_area.split_blocks(blocks, labels, share=0.25, seed=0)
     assert not set(blocks[train]) & set(blocks[val])
     assert len(train) + len(val) == len(blocks)
     assert len(val) == 80
     assert (labels[val] == 1).sum() == 20
-    again = small_area.split_patch(blocks, labels, share=0.25, seed=0)
+    again = small_area.split_blocks(blocks, labels, share=0.25, seed=0)
     assert np.array_equal(again[1], val)
 
 

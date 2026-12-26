@@ -31,14 +31,13 @@ from experiments.run import (
     cmd_train,
     load_config,
 )
+from fair_rooftop.area import BLOCK_ZOOM, split_blocks
 from fair_rooftop.dataset import CacheItem, CacheWriter, RoofCache
 from fair_rooftop.evaluate import paired_bootstrap, report
 from fair_rooftop.params import CLASSES, ZOOMS
 
 CONFIG = Path(__file__).parent / "configs" / "small-area.yaml"
-BLOCK_ZOOM = 18
 VAL_SHARE = 0.2
-SPLIT_DRAWS = 200
 TEST_SETS = (("hot", "test"), ("base", "test"))
 
 log = logging.getLogger(__name__)
@@ -68,28 +67,6 @@ def pick_patches(blocks: np.ndarray, size: int, count: int) -> list[np.ndarray]:
         free[used] = False
         patches.append(np.flatnonzero(np.isin(inverse, used)))
     return patches
-
-
-def split_patch(
-    blocks: np.ndarray, labels: np.ndarray, share: float, seed: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """(train, val) indices: whole blocks go to val. Of `SPLIT_DRAWS` random draws of blocks, the one whose
-    val is closest to `share` of every class wins."""
-    names, inverse = np.unique(blocks, return_inverse=True)
-    counts = np.zeros((len(names), len(CLASSES)))
-    np.add.at(counts, (inverse, labels), 1)
-    want = share * counts.sum(0)
-    rng = np.random.default_rng(seed)
-    best, best_gap = None, np.inf
-    for _ in range(SPLIT_DRAWS):
-        order = rng.permutation(len(names))
-        k = int(np.searchsorted(np.cumsum(counts[order].sum(1)), want.sum())) + 1
-        chosen = order[: min(k, len(names) - 1)]
-        gap = np.abs(counts[chosen].sum(0) - want).sum()
-        if gap < best_gap:
-            best, best_gap = chosen, gap
-    in_val = np.isin(inverse, best)
-    return np.flatnonzero(~in_val), np.flatnonzero(in_val)
 
 
 def write_subset(cache: RoofCache, roofs, out: Path) -> None:
@@ -137,7 +114,7 @@ def build(cache_root: Path, size: int, count: int) -> dict[str, dict]:
         here = np.flatnonzero(sites == site)
         for k, patch in enumerate(pick_patches(blocks[here], size, count), start=1):
             roofs = here[patch]
-            train, val = split_patch(blocks[roofs], cache.labels[roofs], VAL_SHARE, seed=0)
+            train, val = split_blocks(blocks[roofs], cache.labels[roofs], VAL_SHARE, seed=0)
             name = f"{site}-{k}"
             out[name] = {"site": site}
             for split, part in (("train", roofs[train]), ("val", roofs[val])):
