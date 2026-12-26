@@ -204,15 +204,17 @@ def _is_valid(by_zoom: dict[int, dict]) -> bool:
 
 
 def _evaluate_checkpoint(
-    checkpoint: Path | str, model, cache: RoofCache, cfg: TrainConfig, device, amp: bool
+    checkpoint: Path | str, model, cache: RoofCache, cfg: TrainConfig, device: torch.device, amp: bool
 ) -> dict[int, dict]:
     """`_evaluate_zooms` of the model loaded from `checkpoint`; raises if its loss is not finite."""
     by_zoom = _evaluate_zooms(model, cache, cfg, device, amp)
     if not _is_valid(by_zoom):
-        raise ValueError(
-            f"{checkpoint} gives no valid predictions (its loss is {_zoom_mean(by_zoom, 'loss')}): the file "
-            "is damaged or this graphics card cannot run it. Use another checkpoint, or run on the CPU"
-        )
+        cause, advice = "the file is damaged", "Use another checkpoint"
+        if device.type != "cpu":
+            cause += " or this graphics card cannot run it"
+            advice += ", or run on the CPU"
+        loss = _zoom_mean(by_zoom, "loss")
+        raise ValueError(f"{checkpoint} gives no valid predictions (its loss is {loss}): {cause}. {advice}")
     return by_zoom
 
 
