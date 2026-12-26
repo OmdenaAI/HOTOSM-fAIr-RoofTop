@@ -105,6 +105,24 @@ def test_multipolygon_bounds():
     assert maxx - minx > 50
 
 
+@pytest.mark.parametrize(
+    "bad", [(257000.0, 9858000.0), (36.8, 90.1), (-180.1, 0), (math.nan, 0), (0, math.inf)]
+)
+def test_coordinates_that_are_not_degrees_raise(bad):
+    ring = [[36.8, -1.28], list(bad), [36.9, -1.28], [36.8, -1.28]]
+    for geom in (
+        {"type": "Polygon", "coordinates": [ring]},
+        {"type": "MultiPolygon", "coordinates": [*MULTI["coordinates"], [ring]]},
+    ):
+        with pytest.raises(ValueError, match=rf"degrees.*, got \({bad[0]}, {bad[1]}\)"):
+            to_mercator(geom)
+
+
+def test_the_ends_of_the_degree_ranges_are_legal():
+    corners = [[-180, -90], [180, -90], [180, 90], [-180, 90], [-180, -90]]
+    assert all(map(math.isfinite, bounds(to_mercator({"type": "Polygon", "coordinates": [corners]}))))
+
+
 def test_bbox_center_lat():
     assert bbox_center_lat(MULTI) == pytest.approx(-14.5432, abs=1e-9)
 

@@ -7,7 +7,8 @@ import logging
 import numpy as np
 import pytest
 
-from fair_rooftop.params import CLASSES, GRID
+from fair_rooftop import serve
+from fair_rooftop.params import CLASSES, GRID, MIN_COVER
 from fair_rooftop.postprocess import pool_logits, softmax
 from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.serve import predict_session
@@ -17,6 +18,7 @@ from fair_rooftop.window import (
     chip_index,
     crop_window,
     mosaic,
+    roof_cover,
     roof_mask,
     to_mercator,
     window_tiles,
@@ -173,6 +175,87 @@ def test_no_building_on_the_imagery_gives_an_empty_collection(chips):
         out = predict_session(session, chips[20], given, threshold=0.0)
         assert out == {"type": "FeatureCollection", "features": []}
     assert session.batches == []
+
+
+@pytest.mark.parametrize("zoom", [19, 20])
+def test_buildings_inside_on_the_edge_and_outside_get_the_full_crop_answer(chips, zoom):
+    lons = np.arange(36.7980, 36.8050, 0.00005)  # every 5.5 m, across the gaps between the chips
+    row = [{"geometry": {"type": "Polygon", "coordinates": [square(lon, -1.2800, 9)]}} for lon in lons]
+    index = chip_index(chips[zoom])
+    expected, kinds = [], set()
+    for i, roof in enumerate(row):
+        merc = to_mercator(roof["geometry"])
+        win = crop_window(bounds(merc), bbox_center_lat(roof["geometry"]), zoom)
+        rgb, valid = mosaic(win, index)
+        mask = roof_mask(merc, win)
+        enough = roof_cover(mask, valid) >= MIN_COVER
+        kinds.add((any((zoom, x, y) in index for x, y in window_tiles(win)), enough))
+        if enough:
+            cls, tok = LinearSession().run(["cls_logits", "token_logits"], {"image": to_input(rgb)[None]})
+            probs = softmax(pool_logits(cls, tok, roof_weights(mask)[None]))[0]
+            expected.append((100 + i, int(probs.argmax()), pytest.approx(float(probs.max()), abs=1e-4)))
+    assert kinds == {(True, True), (True, False), (False, False)}  # inside, on the edge, outside
+
+    out = predict_session(LinearSession(), chips[zoom], buildings(row), threshold=0.0)["features"]
+    got = [f["properties"] for f in out]
+    assert [(p["osm_id"], p["roof_material"], p["confidence"]) for p in got] == expected
+
+
+def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, monkeypatch, caplog):
+    cropped = []
+
+    def recording_mosaic(win, index):
+        cropped.append(win)
+        return mosaic(win, index)
+
+    monkeypatch.setattr(serve, "mosaic", recording_mosaic)
+    outside = [
+        {"geometry": {"type": "Polygon", "coordinates": [square(lon, lat, 10)]}}
+        for lon, lat in ((10.0, 45.0), (36.8000, -1.2900), (36.8200, -1.2800))
+    ]
+    given = buildings([*outside, TOY_ROOFS[0]])
+    with caplog.at_level(logging.INFO):
+        out = predict_session(LinearSession(), chips[20], given, threshold=0.0)
+    assert cropped == [roof_windows(TOY_ROOFS[0])[20]]
+    assert [f["properties"]["osm_id"] for f in out["features"]] == [103]
+    assert "4 buildings: 1 classified, 3 without enough imagery, 0 not polygons" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("given", "found"),
+    [
+        (buildings()["features"][0], "a Feature"),
+        (buildings()["features"], "a list"),
+        ({"type": "FeatureCollection", "features": None}, "a FeatureCollection without a list of features"),
+        ({}, "an object without a type"),
+    ],
+)
+def test_footprints_that_are_not_a_feature_collection_raise(chips, given, found):
+    with pytest.raises(ValueError, match=f"GeoJSON FeatureCollection in EPSG:4326.*degrees.*, got {found}$"):
+        predict_session(LinearSession(), chips[20], given, threshold=0.0)
+
+
+def test_footprints_in_metres_raise(chips):
+    metres = {"geometry": to_mercator(TOY_ROOFS[0]["geometry"])}
+    x, y = metres["geometry"]["coordinates"][0][0]
+    with pytest.raises(ValueError, match=rf"EPSG:4326.*degrees.*, got \({x}, {y}\)"):
+        predict_session(LinearSession(), chips[20], buildings([TOY_ROOFS[1], metres]), threshold=0.0)
+
+
+def test_a_footprint_as_wide_as_a_continent_outside_the_chips_is_left_out(chips):
+    """Its crop window has too many tiles to list."""
+    ring = [[-45, 60], [45, 60], [45, 85], [-45, 85], [-45, 60]]
+    continent = {"geometry": {"type": "Polygon", "coordinates": [ring]}}
+    out = predict_session(LinearSession(), chips[20], buildings([continent, TOY_ROOFS[0]]), threshold=0.0)
+    assert [f["properties"]["osm_id"] for f in out["features"]] == [101]
+
+
+def test_a_building_at_the_pole_has_no_imagery(chips):
+    """Latitude 90 is legal in GeoJSON, though a web map ends at 85."""
+    ring = [[36.0, 89.9999], [37.0, 89.9999], [37.0, 90], [36.0, 90], [36.0, 89.9999]]
+    pole = {"geometry": {"type": "Polygon", "coordinates": [ring]}}
+    out = predict_session(LinearSession(), chips[20], buildings([pole, TOY_ROOFS[0]]), threshold=0.0)
+    assert [f["properties"]["osm_id"] for f in out["features"]] == [101]
 
 
 def test_input_buildings_are_not_changed(chips):

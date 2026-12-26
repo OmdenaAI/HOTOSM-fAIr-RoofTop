@@ -53,9 +53,18 @@ def _polygons(geom: dict) -> list:
 
 
 def to_mercator(geom: dict) -> dict:
-    """GeoJSON Polygon or MultiPolygon from EPSG:4326 to EPSG:3857."""
+    """GeoJSON Polygon or MultiPolygon from EPSG:4326 to EPSG:3857.
+
+    Serving and fine-tuning both pass here, so this is where a file in metres is refused.
+    """
 
     def ring(coords):
+        for lon, lat, *_ in coords:
+            if not (-180 <= lon <= 180 and -90 <= lat <= 90):  # also true for nan
+                raise ValueError(
+                    "expected footprints in EPSG:4326, longitude and latitude in degrees, "
+                    f"got ({lon}, {lat}): save the file in EPSG:4326"
+                )
         xs, ys = _TO_MERC.transform([c[0] for c in coords], [c[1] for c in coords])
         return [[float(x), float(y)] for x, y in zip(xs, ys, strict=True)]
 

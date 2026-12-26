@@ -166,6 +166,18 @@ def test_label_out_of_range_raises(tmp_path, bad):
         build_area_cache(folder, roofs, names(block_chips(0, 0)), [], tmp_path / "train")
 
 
+def test_footprints_in_metres_raise(tmp_path):
+    folder = name_chips(tmp_path / "chips", [(0, 0), (1, 0)])
+    metres = roof(1, 0, 40)
+    metres["geometry"] = to_mercator(metres["geometry"])
+    x, y = metres["geometry"]["coordinates"][0][0]
+    message = rf"EPSG:4326.*degrees.*, got \({x}, {y}\)"
+    with pytest.raises(ValueError, match=message):
+        split_chips(folder, [roof(0, 0, 40), metres], val_ratio=0.2, seed=0)
+    with pytest.raises(ValueError, match=message):
+        build_area_cache(folder, [metres], names(block_chips(0, 0)), [], tmp_path / "train")
+
+
 def test_roofs_off_the_chips_are_ignored_by_the_split(tmp_path):
     folder = name_chips(tmp_path / "chips", [(0, 0), (1, 0)])
     roofs = [roof(0, 0, 40), roof(1, 0, 40)]
