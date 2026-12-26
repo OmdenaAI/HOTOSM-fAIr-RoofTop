@@ -99,5 +99,5 @@ OSM labels are ODbL; the README says so next to the sample and the fine-tune exa
 - [V] CI's serving test asks for 2,809 buildings at z18. Timed on 304 of them (laptop, 2 threads): 99 ms per building in
   the model, 4 ms to crop, so about 276 s of the 600 s limit, before the OSM download. A CI machine at less than half
   this speed would fail. Timed again in the container.
-- [V] One zoom is enough: six areas at zoom 19 with three seeds each beat `base-v2`, on a Colab T4
-  (`docs/results/2026-12-26-one-zoom.md`).
+- [V] One zoom is enough: all 18 runs at zoom 19 (six areas, three seeds, some with the same split) beat `base-v2` on a
+  Colab T4. The gain on the town's test roofs is clear in three areas only (`docs/results/2026-12-26-one-zoom.md`).
