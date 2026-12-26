@@ -416,3 +416,67 @@ def test_scoring_a_cache_without_roofs_raises(tmp_path):
     CacheWriter(tmp_path / "empty").close()
     with pytest.raises(ValueError, match="no roofs"):
         score_checkpoint(path, RoofCache.open(tmp_path / "empty"), device="cpu")
+
+
+def _broken(path):
+    """The checkpoint with one weight matrix turned to NaN: its predictions are all class 0, metal."""
+    state = torch.load(path, weights_only=True)
+    state["model"]["cls_head.weight"].fill_(math.nan)
+    save_checkpoint(state, path.with_name("broken.pt"))
+    return path.with_name("broken.pt")
+
+
+@pytest.fixture
+def metal_cache(toy_set, tmp_path):
+    return write_cache(toy_set, tmp_path / "metal", zooms=(19,), n_classes=1)
+
+
+def test_an_epoch_with_nan_loss_never_replaces_the_base(metal_cache, tmp_path, short_epochs, monkeypatch):
+    base, path = _saved_base(tmp_path)
+    monkeypatch.setattr(train_mod, "lr_factor", lambda *a: math.nan)  # every weight is NaN after one step
+    out = tmp_path / "ft"
+    result = finetune(
+        metal_cache, metal_cache, path, out, epochs=5, batch_size=4, learning_rate=1e-3, seed=1, device="cpu"
+    )
+    assert result.best_epoch == -1 and result.best_score < 1
+    assert result.epochs_run == 3 and all(math.isnan(v) for v in result.val_losses)  # bad epochs: patience 3
+    best = torch.load(out / "best.pt", weights_only=True)["model"]
+    assert all(torch.equal(best[k], base[k]) for k in base)
+
+
+def test_starting_weights_with_nan_loss_are_refused(metal_cache, tmp_path, short_epochs):
+    broken = _broken(_saved_base(tmp_path)[1])
+    out = tmp_path / "ft"
+    with pytest.raises(ValueError, match="broken.pt gives no valid predictions"):
+        finetune(
+            metal_cache,
+            metal_cache,
+            broken,
+            out,
+            epochs=1,
+            batch_size=4,
+            learning_rate=1e-3,
+            seed=1,
+            device="cpu",
+        )
+    assert not (out / "best.pt").exists()
+
+
+def test_scoring_a_checkpoint_with_nan_loss_raises(metal_cache, tmp_path):
+    broken = _broken(_saved_base(tmp_path)[1])
+    with pytest.raises(ValueError, match="broken.pt gives no valid predictions"):
+        score_checkpoint(broken, metal_cache, device="cpu")
+
+
+def test_an_empty_validation_cache_is_refused_before_training(toy_cache, tmp_path):
+    CacheWriter(tmp_path / "empty").close()
+    with pytest.raises(ValueError, match="no roofs"):
+        train(TrainConfig(**TINY), toy_cache, RoofCache.open(tmp_path / "empty"), tmp_path / "run", "cpu")
+    assert not (tmp_path / "run").exists()
+
+
+def test_training_samples_are_writable(toy_cache):
+    """torch.from_numpy warns about read-only arrays, which a mapper would see in the log."""
+    for epoch in range(8):  # a rotation by 0 degrees passes the resized arrays on without a copy
+        image, weights, _ = make_sample(toy_cache, 0, 19, np.random.default_rng(epoch))
+        assert image.flags.writeable and weights.flags.writeable

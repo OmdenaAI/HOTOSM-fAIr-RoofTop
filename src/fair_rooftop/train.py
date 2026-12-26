@@ -180,10 +180,13 @@ def evaluate_cache(
     }
 
 
-def _evaluate_zooms(model, cache: RoofCache, cfg: TrainConfig, device, amp: bool) -> dict[int, dict]:
-    """`evaluate_cache` at every zoom the cache has, with the training loss."""
+def _check_has_roofs(cache: RoofCache) -> None:
     if not cache.n_roofs:
         raise ValueError(f"the crop cache {cache.root} has no roofs, so there is nothing to score on")
+
+
+def _evaluate_zooms(model, cache: RoofCache, cfg: TrainConfig, device, amp: bool) -> dict[int, dict]:
+    """`evaluate_cache` at every zoom the cache has, with the training loss."""
     return {
         zoom: evaluate_cache(model, cache, zoom, cfg.val_batch_size, device, amp, cfg.label_smoothing)
         for zoom in cache.zooms
@@ -192,6 +195,25 @@ def _evaluate_zooms(model, cache: RoofCache, cfg: TrainConfig, device, amp: bool
 
 def _zoom_mean(by_zoom: dict[int, dict], key: str) -> float:
     return float(np.mean([r[key] for r in by_zoom.values()]))
+
+
+def _is_valid(by_zoom: dict[int, dict]) -> bool:
+    """Whether the loss is finite. The scores do not show it: NaN logits count as class 0, so a broken model
+    looks perfect where every roof is metal."""
+    return math.isfinite(_zoom_mean(by_zoom, "loss"))
+
+
+def _evaluate_checkpoint(
+    checkpoint: Path | str, model, cache: RoofCache, cfg: TrainConfig, device, amp: bool
+) -> dict[int, dict]:
+    """`_evaluate_zooms` of the model loaded from `checkpoint`; raises if its loss is not finite."""
+    by_zoom = _evaluate_zooms(model, cache, cfg, device, amp)
+    if not _is_valid(by_zoom):
+        raise ValueError(
+            f"{checkpoint} gives no valid predictions (its loss is {_zoom_mean(by_zoom, 'loss')}): the file "
+            "is damaged or this graphics card cannot run it. Use another checkpoint, or run on the CPU"
+        )
+    return by_zoom
 
 
 def _truncate_metrics(path: Path, last_epoch: int) -> None:
@@ -258,6 +280,7 @@ def train(
             )
     if cfg.keep_init and not cfg.init_from:
         raise ValueError("keep_init keeps the weights of a checkpoint: set init_from to that checkpoint")
+    _check_has_roofs(val_cache)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -297,7 +320,8 @@ def train(
         model.load_state_dict(torch.load(cfg.init_from, map_location=device, weights_only=True)["model"])
         log.info("starting from the weights of %s", cfg.init_from)
         if cfg.keep_init:
-            best_score = _zoom_mean(_evaluate_zooms(model, val_cache, cfg, device, amp), "macro_f1")
+            val = _evaluate_checkpoint(cfg.init_from, model, val_cache, cfg, device, amp)
+            best_score = _zoom_mean(val, "macro_f1")
             _save_best(best_path, model, cfg, best_epoch, best_score)
             log.info("their val macro-F1 is %.4f; an epoch must beat it to replace them", best_score)
     _truncate_metrics(metrics_path, start_epoch - 1)
@@ -344,7 +368,7 @@ def train(
 
         val = _evaluate_zooms(model, val_cache, cfg, device, amp)
         score = _zoom_mean(val, "macro_f1")
-        if score > best_score + cfg.min_delta:
+        if _is_valid(val) and score > best_score + cfg.min_delta:
             best_score, best_epoch, bad_epochs = score, epoch, 0
             _save_best(best_path, model, cfg, epoch, score)
         else:
@@ -375,9 +399,10 @@ def train(
             last_path,
         )
         log.info(
-            "epoch %d: loss %.4f, val macro-F1 %s (score %.4f; best %.4f, epoch %d) %.0f s",
+            "epoch %d: loss %.4f, val loss %.4f, val macro-F1 %s (score %.4f; best %.4f, epoch %d) %.0f s",
             epoch,
             float(np.mean(losses)) if losses else float("nan"),
+            _zoom_mean(val, "loss"),
             " ".join(f"z{zoom} {r['macro_f1']:.4f}" for zoom, r in val.items()),
             score,
             best_score,
@@ -437,12 +462,13 @@ def finetune(
 def score_checkpoint(checkpoint: Path, cache: RoofCache, device: str | None = None) -> dict[str, float]:
     """`accuracy`, `macro_f1` and `<class>_f1` of a checkpoint on the plain crops of a cache, averaged over
     the cache's zooms. Only classes that the cache's roofs have get an F1."""
+    _check_has_roofs(cache)
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     model, state = load_checkpoint(checkpoint, device)
     cfg = TrainConfig.from_dict(state["config"])
     amp = cfg.amp and device.type == "cuda"  # same arithmetic as the validation pass in training
     by_zoom = {}
-    for zoom, r in _evaluate_zooms(model, cache, cfg, device, amp).items():
+    for zoom, r in _evaluate_checkpoint(checkpoint, model, cache, cfg, device, amp).items():
         rep = report(r["y_true"], r["y_pred"])
         f1 = {f"{name}_f1": c["f1"] for name, c in rep["classes"].items() if c["support"]}
         by_zoom[zoom] = {"accuracy": rep["accuracy"], "macro_f1": rep["macro_f1"], **f1}

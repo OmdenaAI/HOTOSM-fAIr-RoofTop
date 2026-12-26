@@ -19,4 +19,4 @@ def to_input(rgb: np.ndarray, size: int = INPUT_SIZE) -> np.ndarray:
 def roof_weights(mask: np.ndarray, grid: int = GRID) -> np.ndarray:
     """bool (H, W) -> float32 (grid, grid): the share of each patch covered by roof (area average)."""
     img = Image.fromarray(mask.astype(np.float32), "F").resize((grid, grid), Image.BOX)
-    return np.asarray(img, np.float32)
+    return np.array(img, np.float32)  # a copy: PyTorch warns about the read-only view of a PIL image
