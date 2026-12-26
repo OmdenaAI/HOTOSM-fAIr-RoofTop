@@ -156,12 +156,12 @@ While it trains (this sprint if time allows, otherwise next): `evaluate.py` and 
 `predict_session(session, chip_folder, buildings, threshold=0.5) -> FeatureCollection`
 
 **Inputs:**
-- `chip_folder`: the `OAM-{x}-{y}-{z}.tif` chips of one request. The zoom is read from their names and must be 19 or 20.
+- `chip_folder`: the `OAM-{x}-{y}-{z}.tif` chips of one request. The zoom is read from their names and must be 19 or 20, or 18 with a warning since v0.2.0.
 - `buildings`: GeoJSON polygons in EPSG:4326. Features that are not polygons are skipped.
 - For each polygon: the window, mosaic and cover steps of §5. Roofs with cover ≥ 0.9 are preprocessed and sent to the model in batches of 16. Then `pool_logits`, softmax, and the top class with its probability as `confidence`.
 
 **Output properties:**
-- `roof_material`: one of the six class names. There is no `no_data` class [V: HOT, 2026-12-10].
+- `roof_material`: the class number, 0 to 5, since v0.2.0 (`2026-12-26-fair-package-design.md`). There is no `no_data` class [V: HOT, 2026-12-10].
 - `confidence`: the top-class probability.
 - `osm_id`, copied from the input when it has one.
 

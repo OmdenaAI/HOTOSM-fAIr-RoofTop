@@ -130,4 +130,4 @@ Each input polygon comes back with `roof_material` (the class number, see Classe
 - **No paper tests DINOv2 on 15–30 cm African roofs:** the model's real score is unknown until the base run.
 - **Locked (2026-12-24):** `base-v2` is the model fAIr ships (`docs/results/2026-12-22-base-v2.md`).
 - **Small-area fine-tune (2026-12-24):** about 250 roofs of one neighbourhood are enough to beat `base-v2` there, in six areas out of six (`docs/results/2026-12-24-small-area.md`).
-- **Next:** public weights (Hugging Face) and library, then the fAIr model folder (pipeline, Dockerfile, STAC item, README, tests, sample).
+- **Next:** the fAIr model folder, which installs this library from its tag `v0.2.0` and uses the public `base-v2` weights on Hugging Face (pipeline, Dockerfile, STAC item, README, tests, sample).
