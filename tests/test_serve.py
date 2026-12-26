@@ -171,8 +171,9 @@ def test_features_that_are_not_polygons_are_skipped(chips):
 
 def test_no_building_on_the_imagery_gives_an_empty_collection(chips):
     far = {"geometry": {"type": "Polygon", "coordinates": [square(10.0, 45.0, 10)]}}
+    outline = {"geometry": {"type": "Polygon", "coordinates": [square(36.8, -1.28, 2000)]}}
     session = LinearSession()
-    for given in (buildings([]), buildings([far])):
+    for given in (buildings([]), buildings([far]), buildings([outline])):
         out = predict_session(session, chips[20], given, threshold=0.0)
         assert out == {"type": "FeatureCollection", "features": []}
     assert session.batches == []
@@ -253,6 +254,14 @@ def test_only_polygons_over_the_limit_are_not_cropped(chips, cropped, side_m, cr
     large = {"geometry": {"type": "Polygon", "coordinates": [square(36.8015, -1.2805, side_m)]}}
     predict_session(LinearSession(), chips[19], buildings([large]), threshold=0.0)
     assert len(cropped) == crops
+
+
+def test_a_file_without_any_polygon_raises(chips):
+    point = {"type": "Point", "coordinates": [36.8, -1.28]}
+    collection = {"type": "GeometryCollection", "geometries": [TOY_ROOFS[0]["geometry"]]}
+    given = buildings([{"geometry": g} for g in (point, point, collection)])
+    with pytest.raises(ValueError, match="none of the 3 features is a polygon: use .* building outlines"):
+        predict_session(LinearSession(), chips[20], given, threshold=0.0)
 
 
 def test_a_broken_polygon_raises_with_its_number(chips):

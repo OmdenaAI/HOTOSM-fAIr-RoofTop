@@ -104,7 +104,7 @@ def predict_session(
     `chip_folder` holds the OAM-<x>-<y>-<z>.tif chips of one zoom of SERVE_ZOOMS and `buildings` is a
     FeatureCollection of footprints in EPSG:4326. A building is left out when under MIN_COVER of it is imaged
     or its confidence is below `threshold`. Features that are not polygons, and polygons over MAX_SIDE_M long,
-    are skipped.
+    are skipped, but a file with features and no polygon at all raises.
     """
     if not 0.0 <= threshold <= 1.0:
         raise ValueError(f"threshold must be between 0 and 1, got {threshold}")
@@ -139,6 +139,10 @@ def predict_session(
         if len(batch) == BATCH:
             out += _predict_batch(session, batch, threshold)
             batch = []
+    if features and skipped == len(features):
+        raise ValueError(
+            f"none of the {len(features)} features is a polygon: use a file of building outlines, not points"
+        )
     if batch:
         out += _predict_batch(session, batch, threshold)
     log.info(
