@@ -106,7 +106,7 @@ def test_multipolygon_bounds():
 
 
 @pytest.mark.parametrize(
-    "bad", [(257000.0, 9858000.0), (36.8, 90.1), (-180.1, 0), (math.nan, 0), (0, math.inf)]
+    "bad", [(257000.0, 9858000.0), (14.5, 120.9), (36.8, 90.1), (-180.1, 0), (math.nan, 0), (0, math.inf)]
 )
 def test_coordinates_that_are_not_degrees_raise(bad):
     ring = [[36.8, -1.28], list(bad), [36.9, -1.28], [36.8, -1.28]]
@@ -114,7 +114,9 @@ def test_coordinates_that_are_not_degrees_raise(bad):
         {"type": "Polygon", "coordinates": [ring]},
         {"type": "MultiPolygon", "coordinates": [*MULTI["coordinates"], [ring]]},
     ):
-        with pytest.raises(ValueError, match=rf"degrees.*, got \({bad[0]}, {bad[1]}\)"):
+        with pytest.raises(
+            ValueError, match=rf"longitude first, then latitude, in degrees, got \({bad[0]}, {bad[1]}\)"
+        ):
             to_mercator(geom)
 
 

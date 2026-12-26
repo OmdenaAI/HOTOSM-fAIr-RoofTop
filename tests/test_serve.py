@@ -164,6 +164,7 @@ def test_features_that_are_not_polygons_are_skipped(chips):
     empty = {"type": "Polygon", "coordinates": []}
     for geometry in (point, None, empty):
         given["features"].insert(0, {"type": "Feature", "properties": {}, "geometry": geometry})
+    given["features"].insert(0, {"type": "Feature", "properties": {}})
     out = predict_session(LinearSession(), chips[20], given, threshold=0.0)
     assert [f["properties"]["osm_id"] for f in out["features"]] == [100]
 
@@ -228,6 +229,10 @@ def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, monkey
         (buildings()["features"], "a list"),
         ({"type": "FeatureCollection", "features": None}, "a FeatureCollection without a list of features"),
         ({}, "an object without a type"),
+        (
+            {"type": "FeatureCollection", "features": [*buildings()["features"], "x"]},
+            "a str among the features",
+        ),
     ],
 )
 def test_footprints_that_are_not_a_feature_collection_raise(chips, given, found):

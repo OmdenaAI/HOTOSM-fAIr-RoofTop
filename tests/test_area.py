@@ -190,7 +190,8 @@ def test_labels_that_are_not_polygons_are_skipped(tmp_path):
     folder = write_chips(tmp_path / "chips", [(0, 0), (1, 0)])
     roofs = [roof(0, 0, 60), roof(1, 0, 60)]
     split = split_chips(folder, roofs, val_ratio=0.5, seed=0)
-    others = [
+    others = [{"type": "Feature", "properties": {"label": 0}}]
+    others += [
         {"type": "Feature", "properties": {"label": 0}, "geometry": g}
         for g in (
             None,

@@ -62,8 +62,8 @@ def to_mercator(geom: dict) -> dict:
         for lon, lat, *_ in coords:
             if not (-180 <= lon <= 180 and -90 <= lat <= 90):  # also true for nan
                 raise ValueError(
-                    "expected footprints in EPSG:4326, longitude and latitude in degrees, "
-                    f"got ({lon}, {lat}): save the file in EPSG:4326"
+                    "expected footprints in EPSG:4326, longitude first, then latitude, in degrees, "
+                    f"got ({lon}, {lat}): check the coordinate system and the order in the file"
                 )
         xs, ys = _TO_MERC.transform([c[0] for c in coords], [c[1] for c in coords])
         return [[float(x), float(y)] for x, y in zip(xs, ys, strict=True)]

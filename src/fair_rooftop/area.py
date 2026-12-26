@@ -42,7 +42,7 @@ def _labelled_roofs(features: list[dict], zoom: int) -> list[LabelledRoof]:
     """The features that are footprints, in order; raises on a label that is not a class number."""
     roofs = []
     for n, feature in enumerate(features, start=1):
-        if not is_footprint(feature["geometry"]):
+        if not is_footprint(feature.get("geometry")):
             continue
         label = (feature.get("properties") or {}).get("label")
         if label not in range(len(CLASSES)):

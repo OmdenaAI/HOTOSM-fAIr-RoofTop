@@ -34,11 +34,14 @@ def _features(buildings: Any) -> list[dict]:
     """The features of a FeatureCollection; raises on other JSON, which a mapper's own file can hold."""
     if isinstance(buildings, dict):
         features = buildings.get("features")
-        if isinstance(features, list | tuple):
-            return features
         kind = buildings.get("type")
         found = f"a {kind}" if kind else "an object without a type"
-        if kind == "FeatureCollection":
+        if isinstance(features, list | tuple):
+            wrong = [type(f).__name__ for f in features if not isinstance(f, dict)]
+            if not wrong:
+                return features
+            found = f"a {wrong[0]} among the features"
+        elif kind == "FeatureCollection":
             found += " without a list of features"
     else:
         found = f"a {type(buildings).__name__}"
@@ -118,7 +121,7 @@ def predict_session(
     out, batch = [], []
     skipped = low_cover = 0
     for feature in features:
-        geometry = feature["geometry"]
+        geometry = feature.get("geometry")
         if not is_footprint(geometry):
             skipped += 1
             continue
