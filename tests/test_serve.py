@@ -201,7 +201,7 @@ def test_zoom_18_warns(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         out = predict_session(LinearSession(), tmp_path, buildings(), threshold=0.0)
     assert [r.levelname for r in caplog.records] == ["WARNING"]
-    assert "zoom 18" in caplog.text
+    assert "zoom 18" in caplog.text and "use zoom 19 or 20 chips" in caplog.text
     assert [f["properties"]["osm_id"] for f in out["features"]] == [100 + i for i in range(len(TOY_ROOFS))]
 
 

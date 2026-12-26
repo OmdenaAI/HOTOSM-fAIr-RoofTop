@@ -83,7 +83,12 @@ def predict_session(
     chips = chip_index(chip_folder)
     zoom = chips_zoom(chips, chip_folder, SERVE_ZOOMS)
     if zoom not in ZOOMS:
-        log.warning("zoom %d: answers are less reliable, the model was trained on zooms %s", zoom, ZOOMS)
+        trained = " or ".join(str(z) for z in ZOOMS)
+        log.warning(
+            "zoom %d: answers are less reliable, the model was not trained on it; use zoom %s chips if you can",
+            zoom,
+            trained,
+        )
     out, batch = [], []
     skipped = low_cover = 0
     for feature in buildings["features"]:

@@ -24,8 +24,7 @@ def classify(probs: np.ndarray, cover: np.ndarray, threshold: float) -> list[tup
     """Top class number and its probability per roof, or None for a dropped roof (design doc §10).
 
     As agreed with HOT, a roof is dropped when under MIN_COVER of it is imaged or its top probability is
-    below threshold.
-    There is no no-data class.
+    below threshold. There is no no-data class.
     """
     top = probs.argmax(1)
     conf = probs[np.arange(len(probs)), top]
