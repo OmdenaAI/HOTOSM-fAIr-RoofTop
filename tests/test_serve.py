@@ -1,6 +1,8 @@
 """Serving: chips + building footprints -> one material per building (design doc §10)."""
 
 import copy
+import json
+import logging
 
 import numpy as np
 import pytest
@@ -19,7 +21,7 @@ from fair_rooftop.window import (
     to_mercator,
     window_tiles,
 )
-from tests.toydata import TOY_ROOFS, roof_windows, square, write_training_set
+from tests.toydata import TOY_ROOFS, chip_pixels, roof_windows, square, write_chip, write_training_set
 
 RNG = np.random.default_rng(0)
 W_CLS = RNG.normal(size=(len(CLASSES), 3)).astype(np.float32)
@@ -42,6 +44,18 @@ class LinearSession:
         p = h // GRID
         patches = x.reshape(n, c, GRID, p, GRID, p).mean((3, 5))
         return [x.mean((2, 3)) @ W_CLS.T, np.einsum("ncij,kc->nkij", patches, W_TOK)]
+
+
+class LabelSession:
+    """An onnxruntime stand-in that answers `labels` in order, one per building, whatever the pixels are."""
+
+    def __init__(self, labels):
+        self.logits = 10 * np.eye(len(CLASSES), dtype=np.float32)[labels]
+
+    def run(self, names, feeds):
+        n = len(feeds["image"])
+        cls, self.logits = self.logits[:n], self.logits[n:]
+        return [cls, np.zeros((n, len(CLASSES), GRID, GRID), np.float32)]
 
 
 def buildings(roofs=TOY_ROOFS):
@@ -80,9 +94,19 @@ def test_each_building_gets_the_training_pipeline_answer(chips, zoom):
         image = to_input(mosaic(win, index)[0])[None]
         cls, tok = LinearSession().run(["cls_logits", "token_logits"], {"image": image})
         probs = softmax(pool_logits(cls, tok, roof_weights(roof_mask(merc, win))[None]))[0]
-        assert feature["properties"]["roof_material"] == CLASSES[int(probs.argmax())]
+        assert feature["properties"]["roof_material"] == int(probs.argmax())
         assert feature["properties"]["confidence"] == pytest.approx(float(probs.max()), abs=1e-4)
         assert feature["geometry"] == roof["geometry"]
+
+
+def test_roof_material_is_the_class_number(chips):
+    session = LabelSession([CLASSES.index(r["roof_material"]) for r in TOY_ROOFS])
+    out = predict_session(session, chips[20], buildings())
+    for feature, roof in zip(out["features"], TOY_ROOFS, strict=True):
+        p = feature["properties"]
+        assert type(p["roof_material"]) is int
+        assert CLASSES[p["roof_material"]] == roof["roof_material"]
+    assert json.loads(json.dumps(out)) == out
 
 
 def test_output_has_only_the_agreed_properties(chips):
@@ -158,7 +182,7 @@ def test_input_buildings_are_not_changed(chips):
     assert given == before
 
 
-def test_chips_must_be_one_supported_zoom(chips, tmp_path):
+def test_chips_must_be_one_zoom(chips, tmp_path):
     with pytest.raises(ValueError, match="no OAM"):
         (tmp_path / "empty").mkdir()
         predict_session(LinearSession(), tmp_path / "empty", buildings(), threshold=0.0)
@@ -166,11 +190,31 @@ def test_chips_must_be_one_supported_zoom(chips, tmp_path):
     path.rename(chips[20] / path.name)
     with pytest.raises(ValueError, match="one zoom"):
         predict_session(LinearSession(), chips[20], buildings(), threshold=0.0)
-    z18 = tmp_path / "z18"
-    z18.mkdir()
-    (z18 / "OAM-1-1-18.tif").touch()
-    with pytest.raises(ValueError, match="zoom 18"):
-        predict_session(LinearSession(), z18, buildings(), threshold=0.0)
+
+
+def test_zoom_18_warns(tmp_path, caplog):
+    for roof in TOY_ROOFS:
+        geom = roof["geometry"]
+        win = crop_window(bounds(to_mercator(geom)), bbox_center_lat(geom), 18)
+        for x, y in window_tiles(win):
+            write_chip(tmp_path / f"OAM-{x}-{y}-18.tif", chip_pixels(18, x, y), x, y, 18)
+    with caplog.at_level(logging.WARNING):
+        out = predict_session(LinearSession(), tmp_path, buildings(), threshold=0.0)
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "zoom 18" in caplog.text
+    assert [f["properties"]["osm_id"] for f in out["features"]] == [100 + i for i in range(len(TOY_ROOFS))]
+
+
+@pytest.mark.parametrize("zoom", [19, 20])
+def test_training_zooms_do_not_warn(chips, caplog, zoom):
+    predict_session(LinearSession(), chips[zoom], buildings(), threshold=0.0)
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_zoom_17_is_refused(tmp_path):
+    (tmp_path / "OAM-1-1-17.tif").touch()
+    with pytest.raises(ValueError, match=r"zoom 17 .*\(18, 19, 20\)"):
+        predict_session(LinearSession(), tmp_path, buildings(), threshold=0.0)
 
 
 @pytest.mark.parametrize("bad", [-0.1, 1.1, float("nan")])

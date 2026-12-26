@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fair_rooftop.params import CONFIDENCE_THRESHOLD, ZOOMS
+from fair_rooftop.params import CLASSES, CONFIDENCE_THRESHOLD, ZOOMS
 from fair_rooftop.serve import predict_session
 from fair_rooftop.window import ORIGIN, TILE_SIZE, bounds, resolution, to_mercator
 
@@ -63,9 +63,9 @@ def check_split(session: Any, split_dir: Path, roofs_csv: Path, work: Path) -> d
         features = predict_session(session, chips, buildings, threshold=0.0)["features"]
         got = {f["properties"]["osm_id"]: f["properties"] for f in features}
         both = [i for i in expected if i in got]
-        different = [i for i in both if got[i]["roof_material"] != expected[i][f"pred_z{z}"]]
+        different = [i for i in both if got[i]["roof_material"] != CLASSES.index(expected[i][f"pred_z{z}"])]
         gaps = [abs(got[i]["confidence"] - float(expected[i][f"conf_z{z}"])) for i in both]
-        right = sum(got[i]["roof_material"] == expected[i]["true"] for i in both)
+        right = sum(got[i]["roof_material"] == CLASSES.index(expected[i]["true"]) for i in both)
         out[str(z)] = {
             "roofs": len(expected),
             "served": len(both),
@@ -126,7 +126,7 @@ def time_sample(session: Any, work: Path) -> dict:
     start = time.perf_counter()
     out = predict_session(session, chips, {"type": "FeatureCollection", "features": features})
     seconds = time.perf_counter() - start
-    true = dict(zip(labels["osm_id"], labels["roof_material"], strict=True))
+    true = dict(zip(labels["osm_id"], map(CLASSES.index, labels["roof_material"]), strict=True))
     right = sum(f["properties"]["roof_material"] == true[f["properties"]["osm_id"]] for f in out["features"])
     return {
         "chips": len(tiles),

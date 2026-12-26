@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from fair_rooftop.params import CONFIDENCE_THRESHOLD, MIN_COVER, ZOOMS
+from fair_rooftop.params import CONFIDENCE_THRESHOLD, MIN_COVER, SERVE_ZOOMS, ZOOMS
 from fair_rooftop.postprocess import classify, pool_logits, softmax
 from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.window import (
@@ -25,14 +25,15 @@ BATCH = 16
 log = logging.getLogger(__name__)
 
 
-def _request_zoom(chips: dict, folder: Path) -> int:
+def chips_zoom(chips: dict, folder: Path, allowed: tuple[int, ...]) -> int:
+    """The zoom of a folder's chips (`chip_index`), which must all be of one zoom, one of `allowed`."""
     zooms = sorted({z for z, _, _ in chips})
     if not zooms:
         raise ValueError(f"no OAM-<x>-<y>-<z>.tif chips in {folder}")
     if len(zooms) > 1:
         raise ValueError(f"expected chips of one zoom in {folder}, got zooms {zooms}")
-    if zooms[0] not in ZOOMS:
-        raise ValueError(f"zoom {zooms[0]} is not supported; the model was trained on zooms {ZOOMS}")
+    if zooms[0] not in allowed:
+        raise ValueError(f"zoom {zooms[0]} is not supported; use chips of one of the zooms {allowed}")
     return zooms[0]
 
 
@@ -72,14 +73,17 @@ def predict_session(
 ) -> dict:
     """GeoJSON FeatureCollection with the `roof_material`, `confidence` and `osm_id` of each building.
 
-    `chip_folder` holds the OAM-<x>-<y>-<z>.tif chips of one zoom and `buildings` is a FeatureCollection of
-    footprints in EPSG:4326. A building is left out when under MIN_COVER of it is imaged or its confidence
-    is below `threshold`; features that are not polygons are skipped.
+    `roof_material` is the class number, the index into CLASSES: fAIr's map colours only numbers.
+    `chip_folder` holds the OAM-<x>-<y>-<z>.tif chips of one zoom of SERVE_ZOOMS and `buildings` is a
+    FeatureCollection of footprints in EPSG:4326. A building is left out when under MIN_COVER of it is imaged
+    or its confidence is below `threshold`; features that are not polygons are skipped.
     """
     if not 0.0 <= threshold <= 1.0:
         raise ValueError(f"threshold must be between 0 and 1, got {threshold}")
     chips = chip_index(chip_folder)
-    zoom = _request_zoom(chips, chip_folder)
+    zoom = chips_zoom(chips, chip_folder, SERVE_ZOOMS)
+    if zoom not in ZOOMS:
+        log.warning("zoom %d: answers are less reliable, the model was trained on zooms %s", zoom, ZOOMS)
     out, batch = [], []
     skipped = low_cover = 0
     for feature in buildings["features"]:

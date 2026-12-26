@@ -25,7 +25,7 @@ def eval_csv(path, split, work, change=None):
         chips = serve_check.link_chips(split / "oam", z, work / f"make-{z}")
         for f in predict_session(LinearSession(), chips, buildings, threshold=0.0)["features"]:
             p = f["properties"]
-            rows[p["osm_id"]] |= {f"pred_z{z}": p["roof_material"], f"conf_z{z}": p["confidence"]}
+            rows[p["osm_id"]] |= {f"pred_z{z}": CLASSES[p["roof_material"]], f"conf_z{z}": p["confidence"]}
     for roof_id, new in (change or {}).items():
         rows[roof_id] |= new
     with open(path, "w", newline="") as f:
@@ -41,6 +41,10 @@ def test_same_answers_as_the_evaluation(split, tmp_path):
     for z in ("19", "20"):
         assert out[z]["roofs"] == out[z]["served"] == out[z]["same_class"] == len(TOY_ROOFS)
         assert out[z]["max_confidence_gap"] < 1e-3
+    with open(ref, newline="") as f:
+        rows = list(csv.DictReader(f))
+    for z in ("19", "20"):
+        assert out[z]["accuracy"] == sum(r[f"pred_z{z}"] == r["true"] for r in rows) / len(rows)
 
 
 def test_a_different_answer_is_reported(split, tmp_path):
