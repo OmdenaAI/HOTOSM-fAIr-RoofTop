@@ -158,6 +158,9 @@ While it trains (this sprint if time allows, otherwise next): `evaluate.py` and 
 **Inputs:**
 - `chip_folder`: the `OAM-{x}-{y}-{z}.tif` chips of one request. The zoom is read from their names and must be 19 or 20, or 18 with a warning since v0.2.0.
 - `buildings`: GeoJSON polygons in EPSG:4326. Features that are not polygons are skipped.
+  - A polygon whose bounding box is longer than 500 m on the ground (`MAX_SIDE_M`) is left out before its crop is allocated, also in fine-tuning, since v0.2.1. The longest roof of the base training table is 290 m [V]; the limit itself is a choice [P].
+  - A file with features but no polygon raises an error, since v0.2.1 [V]. No features, or no building on the chips, gives an empty answer.
+  - A polygon whose coordinates cannot be read raises an error with its number in the file, also in fine-tuning, since v0.2.1 [V].
 - For each polygon: the window, mosaic and cover steps of §5. Roofs with cover ≥ 0.9 are preprocessed and sent to the model in batches of 16. Then `pool_logits`, softmax, and the top class with its probability as `confidence`.
 
 **Output properties:**
