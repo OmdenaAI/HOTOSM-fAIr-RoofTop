@@ -4,6 +4,8 @@ Two checks before the fAIr pull request, run on one Colab L4 at commit `915e6ec`
 `3ca1876`, same serving code). Outputs are on Drive in `fAIr-RoofTop/small_area/`; `runs/` was only read. All
 numbers are measured [V].
 
+The repeat at one zoom, as fAIr will run it: [`2026-12-26-one-zoom.md`](2026-12-26-one-zoom.md).
+
 ## Does a small fine-tune beat `base-v2`?
 
 **Yes, in all six areas.** fAIr asks for this: a fine-tune on labels of one area must beat the base model on
