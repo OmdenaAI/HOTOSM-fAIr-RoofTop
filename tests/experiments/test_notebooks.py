@@ -72,3 +72,11 @@ def test_the_t4_cell_runs_the_highest_settings_of_the_design():
     assert source.startswith('REPO_SHA = ""') and "assert REPO_SHA" in source
     for setting in ("--epochs 50", "--batch-size 128", "--learning-rate 1e-3", "--val-ratio 0.5"):
         assert setting in source
+
+
+def test_the_t4_cell_saves_every_run_on_drive_and_ends_with_the_report():
+    (cell,) = code_cells("colab_fair_area.ipynb")
+    lines = [line.rstrip() for line in cell["source"]]
+    assert lines[-1] == "!python -m $RUN --report 19"  # the highest settings, and six areas with three seeds
+    (out,) = (line for line in lines if line.startswith("OUT = "))
+    assert "--copy-to {DRIVE}/fair_area/{REPO_SHA[:7]}" in out  # results of another commit are not reused
