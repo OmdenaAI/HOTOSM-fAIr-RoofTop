@@ -3,6 +3,7 @@ import math
 import pytest
 
 from fair_rooftop.dataset import CONTEXT
+from fair_rooftop.params import MAX_SIDE_M
 from fair_rooftop.window import (
     Window,
     bbox_center_lat,
@@ -12,6 +13,7 @@ from fair_rooftop.window import (
     resolution,
     tile_box,
     to_mercator,
+    too_large,
     window_tiles,
 )
 
@@ -124,6 +126,29 @@ def test_coordinates_that_are_not_degrees_raise(bad):
 def test_the_ends_of_the_degree_ranges_are_legal():
     corners = [[-180, -90], [180, -90], [180, 90], [-180, 90], [-180, -90]]
     assert all(map(math.isfinite, bounds(to_mercator({"type": "Polygon", "coordinates": [corners]}))))
+
+
+def _too_large(geom):
+    return too_large(bounds(to_mercator(geom)), bbox_center_lat(geom))
+
+
+@pytest.mark.parametrize("lat", [0.0, 60.0])
+def test_the_size_limit_is_in_ground_metres(lat):
+    assert not _too_large(poly(30.0, lat, MAX_SIDE_M - 1))
+    assert _too_large(poly(30.0, lat, MAX_SIDE_M + 1))
+
+
+def test_the_longest_side_counts():
+    (west, south), _, (east, north) = square(30.0, 60.0, MAX_SIDE_M + 1)[:3]
+    d_lon, d_lat = (east - west) / 50, (north - south) / 50
+    for e, n in ((east, south + d_lat), (west + d_lon, north)):  # a strip to the east, one to the north
+        ring = [[west, south], [e, south], [e, n], [west, n], [west, south]]
+        assert _too_large({"type": "Polygon", "coordinates": [ring]})
+
+
+def test_a_footprint_across_the_180th_meridian_is_too_large():
+    ring = [[179.9, -17.0], [-179.9, -17.0], [-179.9, -16.9999], [179.9, -16.9999], [179.9, -17.0]]
+    assert _too_large({"type": "Polygon", "coordinates": [ring]})
 
 
 @pytest.mark.parametrize(

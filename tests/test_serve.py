@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from fair_rooftop import serve
-from fair_rooftop.params import CLASSES, GRID, MIN_COVER
+from fair_rooftop.params import CLASSES, GRID, MAX_SIDE_M, MIN_COVER
 from fair_rooftop.postprocess import pool_logits, softmax
 from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.serve import predict_session
@@ -227,6 +227,32 @@ def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, croppe
     assert cropped == [roof_windows(TOY_ROOFS[0])[20]]
     assert [f["properties"]["osm_id"] for f in out["features"]] == [103]
     assert "4 buildings: 1 classified, 3 without enough imagery, 0 not polygons" in caplog.text
+
+
+ACROSS_180 = [[179.9, -1.29], [-179.9, -1.29], [-179.9, -1.27], [179.9, -1.27], [179.9, -1.29]]
+
+
+@pytest.mark.parametrize("ring", [square(36.8015, -1.2805, 2000), ACROSS_180])
+def test_a_polygon_too_large_for_a_building_is_left_out_without_cropping(chips, cropped, caplog, ring):
+    outline = {"geometry": {"type": "Polygon", "coordinates": [ring]}}
+    alone = predict_session(LinearSession(), chips[20], buildings(), threshold=0.0)["features"]
+    normal = list(cropped)
+    cropped.clear()
+    with caplog.at_level(logging.INFO):
+        out = predict_session(LinearSession(), chips[20], buildings([*TOY_ROOFS, outline]), threshold=0.0)
+    assert out["features"] == alone and len(alone) == len(TOY_ROOFS)
+    assert cropped == normal
+    assert (
+        "9 buildings: 8 classified, 0 without enough imagery, 0 not polygons, "
+        "1 left out as too large for a building (over 500 m)"
+    ) in caplog.text
+
+
+@pytest.mark.parametrize(("side_m", "crops"), [(MAX_SIDE_M - 1, 1), (MAX_SIDE_M + 1, 0)])
+def test_only_polygons_over_the_limit_are_not_cropped(chips, cropped, side_m, crops):
+    large = {"geometry": {"type": "Polygon", "coordinates": [square(36.8015, -1.2805, side_m)]}}
+    predict_session(LinearSession(), chips[19], buildings([large]), threshold=0.0)
+    assert len(cropped) == crops
 
 
 def test_a_broken_polygon_raises_with_its_number(chips):

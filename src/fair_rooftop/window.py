@@ -17,7 +17,7 @@ from rasterio.enums import MaskFlags
 from rasterio.features import rasterize
 from rasterio.transform import Affine
 
-from fair_rooftop.params import MIN_SIDE_M, SCALE
+from fair_rooftop.params import MAX_SIDE_M, MIN_SIDE_M, SCALE
 
 TILE_SIZE = 256
 ORIGIN = math.pi * 6378137.0  # half the width of the Web-Mercator square, in metres
@@ -114,6 +114,16 @@ def bbox_center_lat(geom4326: dict) -> float:
     """Latitude of the bounding-box centre of a lon/lat geometry."""
     _, miny, _, maxy = bounds(geom4326)
     return (miny + maxy) / 2
+
+
+def too_large(bounds_merc: tuple[float, float, float, float], lat: float) -> bool:
+    """Whether the longest side of a footprint's bounding box is over MAX_SIDE_M ground metres.
+
+    Ask before `mosaic`: the crop's pixels grow with the square of the side, and one outline of a whole area
+    can fill the memory. A footprint across the 180th meridian counts as nearly as wide as the Earth.
+    """
+    minx, miny, maxx, maxy = bounds_merc
+    return max(maxx - minx, maxy - miny) * math.cos(math.radians(lat)) > MAX_SIDE_M
 
 
 def crop_window(

@@ -6,6 +6,7 @@ SERVE_ZOOMS = (18, 19, 20)  # serving also takes 18, with a warning: fAIr's CI t
 
 # crop window: a square of SCALE x the roof's longest side, at least MIN_SIDE_M ground metres
 MIN_SIDE_M = 24.0
+MAX_SIDE_M = 500  # a polygon with a longer side is an outline of an area, not a building
 SCALE = 1.6
 MIN_COVER = 0.9  # share of the roof that must have imagery
 

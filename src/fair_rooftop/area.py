@@ -13,13 +13,15 @@ import numpy as np
 
 from fair_rooftop.dataset import CacheWriter, RoofCache, roof_items
 from fair_rooftop.evaluate import merc_block
-from fair_rooftop.params import CLASSES, MIN_COVER, ZOOMS
+from fair_rooftop.params import CLASSES, MAX_SIDE_M, MIN_COVER, ZOOMS
 from fair_rooftop.window import (
+    bbox_center_lat,
     bounds,
     chip_index,
     chip_tile,
     chips_zoom,
     read_footprint,
+    too_large,
     window_tiles,
 )
 
@@ -38,18 +40,29 @@ class LabelledRoof(NamedTuple):
 
 
 def _labelled_roofs(features: list[dict], zoom: int) -> list[LabelledRoof]:
-    """The features that are footprints, in order; raises on a label that is not a class number."""
+    """The features that are footprints of buildings, in order; raises on a label that is not a class number.
+
+    A polygon too large for a building needs no label: it can be the outline of the area.
+    """
     roofs = []
+    large = 0
     for n, feature in enumerate(features, start=1):
-        merc = read_footprint(feature.get("geometry"), n)
+        geometry = feature.get("geometry")
+        merc = read_footprint(geometry, n)
         if merc is None:
+            continue
+        box = bounds(merc)
+        if too_large(box, bbox_center_lat(geometry)):
+            large += 1
             continue
         label = (feature.get("properties") or {}).get("label")
         if label not in range(len(CLASSES)):
             known = ", ".join(f"{k} ({name})" for k, name in enumerate(CLASSES))
             raise ValueError(f"building {n} has label {label!r}; use one of {known}")
-        z, x, y = merc_block(bounds(merc), zoom).split("/")
+        z, x, y = merc_block(box, zoom).split("/")
         roofs.append(LabelledRoof(feature, int(label), (int(z), int(x), int(y))))
+    if large:
+        log.info("%d polygons left out as too large for a building (over %d m)", large, MAX_SIDE_M)
     return roofs
 
 

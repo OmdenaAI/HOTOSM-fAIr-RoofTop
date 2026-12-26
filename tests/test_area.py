@@ -1,11 +1,13 @@
 """One area from fAIr's chips and labels: the split by ground blocks and the crop caches."""
 
 import json
+import logging
 
 import numpy as np
 import pytest
 from pyproj import Transformer
 
+from fair_rooftop import dataset
 from fair_rooftop.area import build_area_cache, split_chips
 from fair_rooftop.dataset import make_sample
 from fair_rooftop.preprocess import roof_weights, to_input
@@ -189,6 +191,37 @@ def test_a_broken_polygon_raises_with_its_number(tmp_path):
         split_chips(folder, roofs, val_ratio=0.2, seed=0)
     with pytest.raises(ValueError, match=message):
         build_area_cache(folder, roofs, names(block_chips(0, 0)), [], tmp_path / "train")
+
+
+ACROSS_180 = [[179.9, -1.29], [-179.9, -1.29], [-179.9, -1.27], [179.9, -1.27], [179.9, -1.29]]
+
+
+@pytest.mark.parametrize("ring", [None, ACROSS_180])
+def test_polygons_too_large_for_a_building_are_ignored(tmp_path, monkeypatch, caplog, ring):
+    folder = write_chips(tmp_path / "chips", [(0, 0), (1, 0)])
+    roofs = [roof(0, 0, 60), roof(1, 0, 60)]
+    split = split_chips(folder, roofs, val_ratio=0.5, seed=0)
+    alone = build_area_cache(folder, roofs, split["train"], split["val"], tmp_path / "alone")
+
+    def small_mosaic(win, chips):
+        assert win.size < 10_000  # before it allocates the pixels
+        return mosaic(win, chips)
+
+    monkeypatch.setattr(dataset, "mosaic", small_mosaic)
+    outline = roof(0, 0, 60, side_m=2000)
+    del outline["properties"]["label"]  # an outline of the area has no roof class
+    if ring:
+        outline["geometry"]["coordinates"] = [ring]
+    message = "1 polygons left out as too large for a building (over 500 m)"
+    with caplog.at_level(logging.INFO):
+        assert split_chips(folder, [outline, *roofs], val_ratio=0.5, seed=0) == split
+        assert message in caplog.text
+        caplog.clear()
+        cache = build_area_cache(folder, [outline, *roofs], split["train"], split["val"], tmp_path / "train")
+        assert message in caplog.text
+    assert cache.n_roofs == alone.n_roofs == 1
+    for name in ("pixels.u8", "masks.u8", "index.npy", "roofs.json"):
+        assert (cache.root / name).read_bytes() == (alone.root / name).read_bytes()
 
 
 def test_roofs_off_the_chips_are_ignored_by_the_split(tmp_path):
