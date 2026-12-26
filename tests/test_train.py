@@ -5,9 +5,8 @@ import pickle
 import pytest
 import torch
 
-from experiments.extract_crops import roof_items
 from fair_rooftop import train as train_mod
-from fair_rooftop.dataset import CacheWriter, RoofCache
+from fair_rooftop.dataset import CacheWriter, RoofCache, roof_items
 from fair_rooftop.model import RoofClassifier
 from fair_rooftop.train import TrainConfig, lr_factor, param_groups, save_checkpoint, train
 from fair_rooftop.window import chip_index

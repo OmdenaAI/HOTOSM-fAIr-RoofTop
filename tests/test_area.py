@@ -227,6 +227,14 @@ def test_a_name_that_is_not_a_chip_is_refused(tmp_path):
         build_area_cache(folder, [roof(0, 0, 40)], names(block_chips(0, 0)), ["val.tif"], tmp_path / "train")
 
 
+def test_chip_names_of_another_zoom_are_refused(tmp_path):
+    folder = write_chips(tmp_path / "chips", [(0, 0)])
+    own, other = names(block_chips(0, 0)), names(block_chips(1, 0, 20), 20)
+    for chip_names, avoid in ((own, other), (other, [])):
+        with pytest.raises(ValueError, match=r"OAM-\d+-\d+-20.tif is a zoom 20 chip.* zoom 19"):
+            build_area_cache(folder, [roof(0, 0, 40)], chip_names, avoid, tmp_path / "train")
+
+
 def test_inputs_are_not_changed(tmp_path):
     folder = write_chips(tmp_path / "chips", [(0, 0), (1, 0)])
     roofs = [roof(0, 0, 60), roof(1, 0, 60)]

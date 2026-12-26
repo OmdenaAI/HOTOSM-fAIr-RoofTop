@@ -59,11 +59,19 @@ def _block(chip: Tile) -> str:
     return f"{BLOCK_ZOOM}/{x >> shift}/{y >> shift}"
 
 
-def _tiles(chip_names: Iterable[str]) -> set[Tile]:
+def _tiles(chip_names: Iterable[str], zoom: int) -> set[Tile]:
+    """The tiles of chips of one folder, whose chips are at `zoom`. A validation chip that was skipped, or
+    that never matches because of its zoom, would let training see it, so either name raises."""
     tiles = {name: chip_tile(name) for name in chip_names}
     unknown = [name for name, tile in tiles.items() if tile is None]
-    if unknown:  # a skipped validation chip would let training see it
+    if unknown:
         raise ValueError(f"expected chip names like OAM-<x>-<y>-<z>.tif, got {unknown[0]}")
+    for name, (z, _, _) in tiles.items():
+        if z != zoom:
+            raise ValueError(
+                f"{name} is a zoom {z} chip, but the chips of this area are at zoom {zoom}: "
+                "use chip names of this area's folder"
+            )
     return set(tiles.values())
 
 
@@ -123,11 +131,12 @@ def build_area_cache(
 
     Crops are read from the whole folder. `avoid` holds the validation chips when this is the training side: a
     roof is left out if its context window, all of which augmentation can read, reaches one of them. A roof is
-    also left out when under MIN_COVER of it is imaged.
+    also left out when under MIN_COVER of it is imaged. If no roof is left this raises, and `out` then holds
+    an empty cache.
     """
     chips = chip_index(chip_folder)
     zoom = chips_zoom(chips, chip_folder, ZOOMS)
-    own, avoided = _tiles(chip_names), _tiles(avoid)
+    own, avoided = _tiles(chip_names, zoom), _tiles(avoid, zoom)
     roofs = [r for r in _labelled_roofs(features, zoom) if r.chip in own]
     writer = CacheWriter(out, zooms=(zoom,))
     low_cover = too_close = 0

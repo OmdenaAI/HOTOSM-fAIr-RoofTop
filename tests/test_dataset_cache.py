@@ -162,6 +162,29 @@ def test_open_refuses_roofs_with_different_zooms(written):
         RoofCache.open(root)
 
 
+def test_open_refuses_an_index_that_repeats_a_zoom(written):
+    root = written[0]
+    index = np.load(root / "index.npy")
+    index["zoom"] = 19
+    np.save(root / "index.npy", index)
+    with pytest.raises(ValueError, match="same zooms"):
+        RoofCache.open(root)
+
+
+def test_open_refuses_roofs_without_rows(written):
+    root = written[0]
+    np.save(root / "index.npy", np.load(root / "index.npy")[:0])
+    with pytest.raises(ValueError, match="0 rows .* 3 roofs"):
+        RoofCache.open(root)
+
+
+@pytest.mark.parametrize("zooms", [(), (19, 19)])
+def test_writer_refuses_empty_or_repeated_zooms(tmp_path, zooms):
+    with pytest.raises(ValueError, match="different zooms"):
+        CacheWriter(tmp_path / "cache", zooms=zooms)
+    assert not (tmp_path / "cache").exists()
+
+
 def test_cache_without_roofs_opens(tmp_path):
     CacheWriter(tmp_path).close()
     cache = RoofCache.open(tmp_path)

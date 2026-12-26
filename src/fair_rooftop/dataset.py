@@ -94,6 +94,8 @@ class CacheWriter:
     def __init__(self, root: Path, zooms: tuple[int, ...] = ZOOMS):
         self.root = Path(root)
         self.zooms = tuple(zooms)
+        if not self.zooms or len(set(self.zooms)) != len(self.zooms):
+            raise ValueError(f"a cache needs one or more different zooms, got {self.zooms}")
         self.root.mkdir(parents=True, exist_ok=True)
         self._pix = open(self.root / "pixels.u8", "wb")  # closed in close()
         self._msk = open(self.root / "masks.u8", "wb")
@@ -128,17 +130,18 @@ class CacheWriter:
 
 
 def _index_zooms(index: np.ndarray, n_roofs: int, root: Path) -> tuple[int, ...]:
-    """The zooms of the first roof; raises unless the rows are `n_roofs` roofs in order, each at those."""
+    """The first roof's zooms; raises unless the rows are `n_roofs` roofs in order, each once at those."""
     n_zooms = len(index) // max(n_roofs, 1)
     zooms = index["zoom"][:n_zooms]
     if (
         (n_roofs and not n_zooms)
+        or len(np.unique(zooms)) != n_zooms
         or not np.array_equal(index["roof"], np.repeat(np.arange(n_roofs), n_zooms))
         or not np.array_equal(index["zoom"], np.tile(zooms, n_roofs))
     ):
         raise ValueError(
             f"{root}: the {len(index)} rows of index.npy do not match the {n_roofs} roofs of roofs.json, "
-            "each at the same zooms: build this cache again"
+            "each once at the same zooms: build this cache again"
         )
     return tuple(int(z) for z in zooms)
 
