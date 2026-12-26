@@ -212,7 +212,7 @@ def test_polygons_too_large_for_a_building_are_ignored(tmp_path, monkeypatch, ca
     del outline["properties"]["label"]  # an outline of the area has no roof class
     if ring:
         outline["geometry"]["coordinates"] = [ring]
-    message = "1 polygons left out as too large for a building (over 500 m)"
+    message = "polygons left out as too large for a building (over 500 m): 1"
     with caplog.at_level(logging.INFO):
         assert split_chips(folder, [outline, *roofs], val_ratio=0.5, seed=0) == split
         assert message in caplog.text

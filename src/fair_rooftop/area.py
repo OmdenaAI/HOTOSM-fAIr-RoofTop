@@ -62,7 +62,7 @@ def _labelled_roofs(features: list[dict], zoom: int) -> list[LabelledRoof]:
         z, x, y = merc_block(box, zoom).split("/")
         roofs.append(LabelledRoof(feature, int(label), (int(z), int(x), int(y))))
     if large:
-        log.info("%d polygons left out as too large for a building (over %d m)", large, MAX_SIDE_M)
+        log.info("polygons left out as too large for a building (over %d m): %d", MAX_SIDE_M, large)
     return roofs
 
 
