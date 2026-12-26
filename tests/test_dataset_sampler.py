@@ -55,3 +55,28 @@ def test_mixed_plan_needs_replay_labels_for_a_replay_share():
         plan_mixed(LABELS, None, 100, 0.25, seed=0, epoch=0)
     with pytest.raises(ValueError):
         plan_mixed(LABELS, REPLAY, 100, 1.0, seed=0, epoch=0)
+
+
+# plan_mixed before it took `zooms`: base training must keep these exact plans
+PLAN_BEFORE_ZOOMS = [
+    *([0, 262, 20], [0, 668, 20], [0, 943, 20], [0, 717, 20], [0, 937, 20], [0, 566, 19]),
+    *([0, 507, 19], [0, 746, 20], [0, 410, 20], [0, 976, 20], [0, 759, 20], [0, 165, 20]),
+]
+REPLAY_PLAN_BEFORE_ZOOMS = [
+    *([0, 507, 20], [1, 33, 19], [1, 164, 19], [0, 717, 20], [1, 26, 20], [0, 410, 20]),
+    *([0, 943, 20], [0, 746, 20], [0, 937, 20], [0, 566, 19], [0, 262, 20], [0, 668, 20]),
+]
+
+
+def test_two_zoom_plan_unchanged():
+    np.testing.assert_array_equal(plan_mixed(LABELS, None, 12, 0.0, seed=42, epoch=3), PLAN_BEFORE_ZOOMS)
+    np.testing.assert_array_equal(
+        plan_mixed(LABELS, REPLAY, 12, 0.25, seed=42, epoch=3), REPLAY_PLAN_BEFORE_ZOOMS
+    )
+
+
+def test_plan_mixed_one_zoom():
+    for replay_labels, fraction in ((None, 0.0), (REPLAY, 0.25)):
+        plan = plan_mixed(LABELS, replay_labels, 1000, fraction, seed=42, epoch=3, zooms=(19,))
+        assert plan.shape == (1000, 3) and (plan[:, 2] == 19).all()
+        assert (plan[:, 0] == 1).sum() == 1000 * fraction

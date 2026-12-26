@@ -1,8 +1,12 @@
+import json
+import pickle
+
 import numpy as np
 import pytest
 
-from fair_rooftop.dataset import CacheItem, CacheWriter, RoofCache
-from fair_rooftop.window import Window
+from fair_rooftop.dataset import CacheItem, CacheWriter, RoofCache, roof_items
+from fair_rooftop.window import Window, chip_index
+from tests.toydata import TOY_ROOFS
 
 
 def item(zoom, seed, ctx_size=40, base_size=30):
@@ -88,3 +92,77 @@ def test_crop_custom_window(written):
 def test_reopen_after_close_uses_memmap(written):
     cache = RoofCache.open(written[0])
     assert isinstance(cache._pixels, np.memmap)
+
+
+def _toy_cache(root, chips, **zooms):
+    w = CacheWriter(root, **zooms)
+    for k, toy in enumerate(TOY_ROOFS):
+        items, cover = roof_items(toy["geometry"], chips, **zooms)
+        assert cover == 1.0
+        w.add(roof(toy["roof_id"]), k % 6, items)
+    w.close()
+    return RoofCache.open(root)
+
+
+def test_one_zoom_cache_round_trips(toy_set, tmp_path):
+    chips = chip_index(toy_set / "oam")
+    both = _toy_cache(tmp_path / "both", chips)
+    one = _toy_cache(tmp_path / "one", chips, zooms=(19,))
+    assert both.zooms == (19, 20) and one.zooms == (19,)
+    assert one.n_roofs == both.n_roofs == len(TOY_ROOFS)
+    for i in range(one.n_roofs):
+        assert one.base(i, 19) == both.base(i, 19) and one.ctx(i, 19) == both.ctx(i, 19)
+        assert one.geometry(i, 19) == both.geometry(i, 19)
+        for a, b in zip(one.crop(i, 19), both.crop(i, 19), strict=True):
+            np.testing.assert_array_equal(a, b)
+
+
+def test_roof_items_needs_chips_of_its_zooms_only(toy_set):
+    chips = {key: path for key, path in chip_index(toy_set / "oam").items() if key[0] == 19}
+    geom = TOY_ROOFS[0]["geometry"]
+    assert roof_items(geom, chips, zooms=(19,))[1] == 1.0
+    assert roof_items(geom, chips)[1] == 0.0  # the lowest cover over the zooms
+
+
+def test_one_zoom_writer_refuses_other_zooms(tmp_path):
+    w = CacheWriter(tmp_path, zooms=(19,))
+    with pytest.raises(ValueError, match="19"):
+        w.add(roof("A"), 0, [item(20, 0)])
+    with pytest.raises(ValueError, match="19"):
+        w.add(roof("A"), 0, [item(19, 0), item(20, 1)])
+
+
+def test_reading_a_zoom_the_cache_lacks_raises(tmp_path):
+    w = CacheWriter(tmp_path, zooms=(19,))
+    w.add(roof("A"), 0, [item(19, 0)])
+    w.close()
+    with pytest.raises(ValueError, match="zoom 20"):
+        RoofCache.open(tmp_path).crop(0, 20)
+
+
+def test_zooms_survive_pickling(written):
+    assert pickle.loads(pickle.dumps(RoofCache.open(written[0]))).zooms == (19, 20)
+
+
+def test_open_refuses_an_index_that_does_not_match_the_roofs(written):
+    root = written[0]
+    roofs = json.loads((root / "roofs.json").read_text())
+    for wrong in (roofs[:2], roofs[:1], [*roofs, roofs[0]], []):
+        (root / "roofs.json").write_text(json.dumps(wrong))
+        with pytest.raises(ValueError, match="6 rows"):
+            RoofCache.open(root)
+
+
+def test_open_refuses_roofs_with_different_zooms(written):
+    root = written[0]
+    index = np.load(root / "index.npy")
+    index["zoom"][2:4] = (18, 19)
+    np.save(root / "index.npy", index)
+    with pytest.raises(ValueError, match="same zooms"):
+        RoofCache.open(root)
+
+
+def test_cache_without_roofs_opens(tmp_path):
+    CacheWriter(tmp_path).close()
+    cache = RoofCache.open(tmp_path)
+    assert cache.n_roofs == 0 and cache.zooms == () and len(cache.labels) == 0
