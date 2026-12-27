@@ -1,0 +1,28 @@
+# hot-ft-v2 with replay: a quarter of each epoch's roofs come from base train (Kakuma thatch, Dar tiles, ...), so
+# the classes HOT lacks keep being trained. Everything else as hot-ft-v2.yaml; compare the two runs on base test.
+data:
+  group: hot
+  train_split: train
+  val_split: val
+  replay: base/train
+hyperparameters:
+  init_from: base-v2/best.pt   # relative to the runs folder; its SHA-256 goes to env.json
+  replay_fraction: 0.25
+  epochs: 10
+  batch_size: 64
+  samples_per_epoch: 4000    # HOT train has 3,396 roofs
+  backbone_lr: 1.0e-5
+  head_lr: 3.0e-4
+  layer_decay: 0.75
+  weight_decay: 0.05
+  warmup_epochs: 1
+  label_smoothing: 0.1
+  drop_path: 0.1
+  patience: 3
+  min_delta: 0.0
+  amp: true
+  seed: 42
+  workers: 4
+  pretrained: false          # weights come from init_from
+  backbone: vit_small_patch14_reg4_dinov2.lvd142m
+  val_batch_size: 128

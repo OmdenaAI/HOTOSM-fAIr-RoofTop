@@ -1,0 +1,46 @@
+# Checks for every pull request into dev, and for dev itself.
+# The same commands as README.md; integration tests (downloaded weights) stay opt-in.
+name: checks
+
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  model:
+    name: model tests and ruff
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --extra train --extra test # CPU torch wheels, ruff from the lock file
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run --with geopandas --with pyyaml pytest -q
+
+  dataset-study:
+    name: dataset study tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: datasets_study
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv run --with pytest pytest -q tests

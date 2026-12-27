@@ -1,0 +1,4 @@
+# Experiment-only tools. Never add these to pyproject.toml.
+geopandas
+pyarrow
+pyyaml
