@@ -468,6 +468,18 @@ def test_scoring_a_checkpoint_with_nan_loss_raises(metal_cache, tmp_path):
         score_checkpoint(broken, metal_cache, device="cpu")
 
 
+@pytest.mark.parametrize(("device", "advised"), [("cuda", True), ("cpu", False)])
+def test_only_a_graphics_card_run_is_told_to_use_the_cpu(metal_cache, monkeypatch, device, advised):
+    broken_scores = {19: {"loss": math.nan}}
+    monkeypatch.setattr(train_mod, "_evaluate_zooms", lambda *a: broken_scores)
+    with pytest.raises(ValueError, match="broken.pt gives no valid predictions.*damaged") as error:
+        train_mod._evaluate_checkpoint(
+            "broken.pt", None, metal_cache, TrainConfig(**TINY), torch.device(device), amp=False
+        )
+    assert ("run on the CPU" in str(error.value)) is advised
+    assert ("graphics card" in str(error.value)) is advised
+
+
 def test_an_empty_validation_cache_is_refused_before_training(toy_cache, tmp_path):
     CacheWriter(tmp_path / "empty").close()
     with pytest.raises(ValueError, match="no roofs"):

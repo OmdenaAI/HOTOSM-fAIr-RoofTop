@@ -12,6 +12,12 @@ footprint (metal, concrete, tiles, thatch, sheeting, other). The plan is `docs/p
 
 ## Using the library
 
+New in v0.2.1: prediction and fine-tuning check a footprint file better. Answers for normal buildings are the same.
+
+- Polygons longer than 500 m, such as the outline of an area, are left out. One of them could fill the memory.
+- A polygon that cannot be read raises an error with its number in the file.
+- Prediction refuses a file without any polygon, such as a file of points.
+
 New in v0.2.0:
 
 - `serve.predict_session` returns the class as a number instead of a name (the index into `params.CLASSES`) and
@@ -22,9 +28,9 @@ New in v0.2.0:
 
 ```bash
 # prediction only, without torch; install onnxruntime as well to run the model
-pip install "fair-rooftop @ git+https://github.com/OmdenaAI/HOTOSM-fAIr-RoofTop@v0.2.0"
+pip install "fair-rooftop @ git+https://github.com/OmdenaAI/HOTOSM-fAIr-RoofTop@v0.2.1"
 # with training; `uv pip install` takes the CPU torch unless you add --no-sources
-pip install "fair-rooftop[train] @ git+https://github.com/OmdenaAI/HOTOSM-fAIr-RoofTop@v0.2.0"
+pip install "fair-rooftop[train] @ git+https://github.com/OmdenaAI/HOTOSM-fAIr-RoofTop@v0.2.1"
 ```
 
 ## Model code
@@ -59,7 +65,8 @@ request. Merged branches are kept, not deleted, as a record.
 | `exp/small-area` | Fine-tune test on small areas; serving checked with the real weights | Finished, merged into `dev` |
 | `feat/license` | MIT licence for the code | Finished, merged into `dev` |
 | `feat/results-notes` | base-v2 results: base val scores and the int8 check | Finished, merged into `dev` |
-| `feat/fair-finetune` | Library v0.2.0: class numbers, zoom 18, fine-tuning one area at one zoom | Open pull request |
+| `feat/fair-finetune` | Library v0.2.0: class numbers, zoom 18, fine-tuning one area at one zoom | Finished, merged into `dev` |
+| `feat/footprint-checks` | Library v0.2.1: too large, broken and missing polygons in a footprint file | In progress |
 
 New branches start from `dev` and are named by kind:
 

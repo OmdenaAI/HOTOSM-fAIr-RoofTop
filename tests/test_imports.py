@@ -35,4 +35,4 @@ def test_light_modules_stay_light(mod):
 def test_version():
     import fair_rooftop
 
-    assert fair_rooftop.__version__ == "0.2.0"
+    assert fair_rooftop.__version__ == "0.2.1"

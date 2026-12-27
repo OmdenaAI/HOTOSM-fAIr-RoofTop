@@ -8,7 +8,7 @@ import math
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 import rasterio
@@ -17,7 +17,7 @@ from rasterio.enums import MaskFlags
 from rasterio.features import rasterize
 from rasterio.transform import Affine
 
-from fair_rooftop.params import MIN_SIDE_M, SCALE
+from fair_rooftop.params import MAX_SIDE_M, MIN_SIDE_M, SCALE
 
 TILE_SIZE = 256
 ORIGIN = math.pi * 6378137.0  # half the width of the Web-Mercator square, in metres
@@ -39,36 +39,66 @@ def resolution(zoom: int) -> float:
     return 2 * ORIGIN / (TILE_SIZE * 2**zoom)
 
 
-def is_footprint(geom: dict | None) -> bool:
+def is_footprint(geom: Any) -> bool:
     """Whether a geometry is a polygon with coordinates; serving and fine-tuning skip the rest."""
-    return bool(geom and geom["type"] in ("Polygon", "MultiPolygon") and geom["coordinates"])
+    return (
+        isinstance(geom, dict)
+        and geom.get("type") in ("Polygon", "MultiPolygon")
+        and bool(geom.get("coordinates"))
+    )
+
+
+def read_footprint(geom: Any, number: int) -> dict | None:
+    """The polygon of building `number` of a file (from 1) in EPSG:3857, None if it is not a polygon.
+
+    Serving and fine-tuning both read a mapper's file here, so both skip and refuse the same geometries.
+    """
+    if not is_footprint(geom):
+        return None
+    try:
+        return to_mercator(geom)
+    except ValueError as error:
+        raise ValueError(f"building {number}: {error}") from None
 
 
 def _polygons(geom: dict) -> list:
     if geom["type"] == "Polygon":
         return [geom["coordinates"]]
     if geom["type"] == "MultiPolygon":
-        return list(geom["coordinates"])
+        return geom["coordinates"]
     raise ValueError(f"expected a Polygon or MultiPolygon, got {geom['type']}")
 
 
 def to_mercator(geom: dict) -> dict:
     """GeoJSON Polygon or MultiPolygon from EPSG:4326 to EPSG:3857.
 
-    Serving and fine-tuning both pass here, so this is where a file in metres is refused.
+    Serving and fine-tuning both pass here, so this is where a file in metres and coordinates that cannot be
+    read are refused.
     """
+    polygons = _polygons(geom)
+    try:
+        points = [(lon, lat) for p in polygons for r in p for lon, lat, *_ in r]
+        # `not` around the ranges, so that nan is outside too
+        outside = [(lon, lat) for lon, lat in points if not (-180 <= lon <= 180 and -90 <= lat <= 90)]
+    except (TypeError, ValueError):
+        points = []
+    if not points:
+        raise ValueError(
+            f"cannot read the coordinates of this {geom['type']}: expected rings of [longitude, latitude] "
+            f"pairs of numbers, got {str(geom['coordinates'])[:80]}"
+        )
+    if outside:
+        lon, lat = outside[0]
+        raise ValueError(
+            "expected footprints in EPSG:4326, longitude first, then latitude, in degrees, "
+            f"got ({lon}, {lat}): check the coordinate system and the order in the file"
+        )
 
     def ring(coords):
-        for lon, lat, *_ in coords:
-            if not (-180 <= lon <= 180 and -90 <= lat <= 90):  # also true for nan
-                raise ValueError(
-                    "expected footprints in EPSG:4326, longitude first, then latitude, in degrees, "
-                    f"got ({lon}, {lat}): check the coordinate system and the order in the file"
-                )
         xs, ys = _TO_MERC.transform([c[0] for c in coords], [c[1] for c in coords])
         return [[float(x), float(y)] for x, y in zip(xs, ys, strict=True)]
 
-    polys = [[ring(r) for r in p] for p in _polygons(geom)]
+    polys = [[ring(r) for r in p] for p in polygons]
     if geom["type"] == "Polygon":
         return {"type": "Polygon", "coordinates": polys[0]}
     return {"type": "MultiPolygon", "coordinates": polys}
@@ -84,6 +114,16 @@ def bbox_center_lat(geom4326: dict) -> float:
     """Latitude of the bounding-box centre of a lon/lat geometry."""
     _, miny, _, maxy = bounds(geom4326)
     return (miny + maxy) / 2
+
+
+def too_large(bounds_merc: tuple[float, float, float, float], lat: float) -> bool:
+    """Whether the longest side of a footprint's bounding box is over MAX_SIDE_M ground metres.
+
+    Ask before `mosaic`: the crop's pixels grow with the square of the side, and one outline of a whole area
+    can fill the memory. A footprint across the 180th meridian counts as nearly as wide as the Earth.
+    """
+    minx, miny, maxx, maxy = bounds_merc
+    return max(maxx - minx, maxy - miny) * math.cos(math.radians(lat)) > MAX_SIDE_M
 
 
 def crop_window(

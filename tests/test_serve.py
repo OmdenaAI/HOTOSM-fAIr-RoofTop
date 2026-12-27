@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from fair_rooftop import serve
-from fair_rooftop.params import CLASSES, GRID, MIN_COVER
+from fair_rooftop.params import CLASSES, GRID, MAX_SIDE_M, MIN_COVER
 from fair_rooftop.postprocess import pool_logits, softmax
 from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.serve import predict_session
@@ -162,7 +162,7 @@ def test_features_that_are_not_polygons_are_skipped(chips):
     given = buildings(TOY_ROOFS[:1])
     point = {"type": "Point", "coordinates": [36.8, -1.28]}
     empty = {"type": "Polygon", "coordinates": []}
-    for geometry in (point, None, empty):
+    for geometry in (point, None, empty, {"coordinates": [square(36.8, -1.28, 8)]}, "POINT (36.8 -1.28)"):
         given["features"].insert(0, {"type": "Feature", "properties": {}, "geometry": geometry})
     given["features"].insert(0, {"type": "Feature", "properties": {}})
     out = predict_session(LinearSession(), chips[20], given, threshold=0.0)
@@ -171,8 +171,9 @@ def test_features_that_are_not_polygons_are_skipped(chips):
 
 def test_no_building_on_the_imagery_gives_an_empty_collection(chips):
     far = {"geometry": {"type": "Polygon", "coordinates": [square(10.0, 45.0, 10)]}}
+    outline = {"geometry": {"type": "Polygon", "coordinates": [square(36.8, -1.28, 2000)]}}
     session = LinearSession()
-    for given in (buildings([]), buildings([far])):
+    for given in (buildings([]), buildings([far]), buildings([outline])):
         out = predict_session(session, chips[20], given, threshold=0.0)
         assert out == {"type": "FeatureCollection", "features": []}
     assert session.batches == []
@@ -202,14 +203,21 @@ def test_buildings_inside_on_the_edge_and_outside_get_the_full_crop_answer(chips
     assert [(p["osm_id"], p["roof_material"], p["confidence"]) for p in got] == expected
 
 
-def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, monkeypatch, caplog):
-    cropped = []
+@pytest.fixture
+def cropped(monkeypatch):
+    """The windows that reach `mosaic`, which allocates their pixels; a huge one fails before that."""
+    windows = []
 
     def recording_mosaic(win, index):
-        cropped.append(win)
+        assert win.size < 10_000
+        windows.append(win)
         return mosaic(win, index)
 
     monkeypatch.setattr(serve, "mosaic", recording_mosaic)
+    return windows
+
+
+def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, cropped, caplog):
     outside = [
         {"geometry": {"type": "Polygon", "coordinates": [square(lon, lat, 10)]}}
         for lon, lat in ((10.0, 45.0), (36.8000, -1.2900), (36.8200, -1.2800))
@@ -220,6 +228,46 @@ def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, monkey
     assert cropped == [roof_windows(TOY_ROOFS[0])[20]]
     assert [f["properties"]["osm_id"] for f in out["features"]] == [103]
     assert "4 buildings: 1 classified, 3 without enough imagery, 0 not polygons" in caplog.text
+
+
+ACROSS_180 = [[179.9, -1.29], [-179.9, -1.29], [-179.9, -1.27], [179.9, -1.27], [179.9, -1.29]]
+
+
+@pytest.mark.parametrize("ring", [square(36.8015, -1.2805, 2000), ACROSS_180])
+def test_a_polygon_too_large_for_a_building_is_left_out_without_cropping(chips, cropped, caplog, ring):
+    outline = {"geometry": {"type": "Polygon", "coordinates": [ring]}}
+    alone = predict_session(LinearSession(), chips[20], buildings(), threshold=0.0)["features"]
+    normal = list(cropped)
+    cropped.clear()
+    with caplog.at_level(logging.INFO):
+        out = predict_session(LinearSession(), chips[20], buildings([*TOY_ROOFS, outline]), threshold=0.0)
+    assert out["features"] == alone and len(alone) == len(TOY_ROOFS)
+    assert cropped == normal
+    assert (
+        "9 buildings: 8 classified, 0 without enough imagery, 0 not polygons, "
+        "1 left out as too large for a building (over 500 m)"
+    ) in caplog.text
+
+
+@pytest.mark.parametrize(("side_m", "crops"), [(MAX_SIDE_M - 1, 1), (MAX_SIDE_M + 1, 0)])
+def test_only_polygons_over_the_limit_are_not_cropped(chips, cropped, side_m, crops):
+    large = {"geometry": {"type": "Polygon", "coordinates": [square(36.8015, -1.2805, side_m)]}}
+    predict_session(LinearSession(), chips[19], buildings([large]), threshold=0.0)
+    assert len(cropped) == crops
+
+
+def test_a_file_without_any_polygon_raises(chips):
+    point = {"type": "Point", "coordinates": [36.8, -1.28]}
+    collection = {"type": "GeometryCollection", "geometries": [TOY_ROOFS[0]["geometry"]]}
+    given = buildings([{"geometry": g} for g in (point, point, collection)])
+    with pytest.raises(ValueError, match="none of the 3 features is a polygon: use .* building outlines"):
+        predict_session(LinearSession(), chips[20], given, threshold=0.0)
+
+
+def test_a_broken_polygon_raises_with_its_number(chips):
+    broken = {"geometry": {"type": "Polygon", "coordinates": [[]]}}
+    with pytest.raises(ValueError, match=r"^building 2: cannot read the coordinates .*, got \[\[\]\]$"):
+        predict_session(LinearSession(), chips[20], buildings([TOY_ROOFS[0], broken]), threshold=0.0)
 
 
 @pytest.mark.parametrize(
@@ -243,7 +291,7 @@ def test_footprints_that_are_not_a_feature_collection_raise(chips, given, found)
 def test_footprints_in_metres_raise(chips):
     metres = {"geometry": to_mercator(TOY_ROOFS[0]["geometry"])}
     x, y = metres["geometry"]["coordinates"][0][0]
-    with pytest.raises(ValueError, match=rf"EPSG:4326.*degrees.*, got \({x}, {y}\)"):
+    with pytest.raises(ValueError, match=rf"^building 2: .*EPSG:4326.*degrees.*, got \({x}, {y}\)"):
         predict_session(LinearSession(), chips[20], buildings([TOY_ROOFS[1], metres]), threshold=0.0)
 
 

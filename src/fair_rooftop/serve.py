@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from fair_rooftop.params import CONFIDENCE_THRESHOLD, MIN_COVER, SERVE_ZOOMS, ZOOMS
+from fair_rooftop.params import CONFIDENCE_THRESHOLD, MAX_SIDE_M, MIN_COVER, SERVE_ZOOMS, ZOOMS
 from fair_rooftop.postprocess import classify, pool_logits, softmax
 from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.window import (
@@ -17,12 +17,12 @@ from fair_rooftop.window import (
     chip_index,
     chips_zoom,
     crop_window,
-    is_footprint,
     mosaic,
+    read_footprint,
     roof_cover,
     roof_mask,
     tile_box,
-    to_mercator,
+    too_large,
 )
 
 BATCH = 16
@@ -54,7 +54,8 @@ def _features(buildings: Any) -> list[dict]:
 def _touches(win: Window, corners: np.ndarray) -> bool:
     """Whether a window touches a chip; `corners` are the chips' top-left pixels, (n, 2).
 
-    The window's tiles are not listed: a wrong footprint can be a continent wide.
+    The window's tiles are not listed: near a pole, where Web Mercator stretches, a small footprint can have
+    millions.
     """
     x0, y0, x1, y1 = tile_box(win)
     x, y = corners.T
@@ -62,14 +63,13 @@ def _touches(win: Window, corners: np.ndarray) -> bool:
 
 
 def _sample(
-    geometry: dict, zoom: int, chips: dict, corners: np.ndarray
+    merc: dict, win: Window, chips: dict, corners: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, float] | None:
     """(model input, roof weights, cover) of one building: the crop the training cache holds.
 
-    None if the crop touches no chip: most of the buildings, when an area is served in blocks of chips.
+    `merc` is the building in EPSG:3857 and `win` its crop window. None if the crop touches no chip: most of
+    the buildings, when an area is served in blocks of chips.
     """
-    merc = to_mercator(geometry)
-    win = crop_window(bounds(merc), bbox_center_lat(geometry), zoom)
     if not _touches(win, corners):
         return None
     rgb, valid = mosaic(win, chips)
@@ -103,7 +103,8 @@ def predict_session(
     `roof_material` is the class number, the index into CLASSES: fAIr's map colours only numbers.
     `chip_folder` holds the OAM-<x>-<y>-<z>.tif chips of one zoom of SERVE_ZOOMS and `buildings` is a
     FeatureCollection of footprints in EPSG:4326. A building is left out when under MIN_COVER of it is imaged
-    or its confidence is below `threshold`; features that are not polygons are skipped.
+    or its confidence is below `threshold`. Features that are not polygons, and polygons over MAX_SIDE_M long,
+    are skipped, but a file with features and no polygon at all raises.
     """
     if not 0.0 <= threshold <= 1.0:
         raise ValueError(f"threshold must be between 0 and 1, got {threshold}")
@@ -119,13 +120,18 @@ def predict_session(
         )
     corners = np.array([(x, y) for _, x, y in chips]) * TILE_SIZE
     out, batch = [], []
-    skipped = low_cover = 0
-    for feature in features:
+    skipped = large = low_cover = 0
+    for n, feature in enumerate(features, start=1):
         geometry = feature.get("geometry")
-        if not is_footprint(geometry):
+        merc = read_footprint(geometry, n)
+        if merc is None:
             skipped += 1
             continue
-        sample = _sample(geometry, zoom, chips, corners)
+        box, lat = bounds(merc), bbox_center_lat(geometry)
+        if too_large(box, lat):
+            large += 1
+            continue
+        sample = _sample(merc, crop_window(box, lat, zoom), chips, corners)
         if sample is None or sample[-1] < MIN_COVER:
             low_cover += 1
             continue
@@ -133,13 +139,20 @@ def predict_session(
         if len(batch) == BATCH:
             out += _predict_batch(session, batch, threshold)
             batch = []
+    if features and skipped == len(features):
+        raise ValueError(
+            f"none of the {len(features)} features is a polygon: use a file of building outlines, not points"
+        )
     if batch:
         out += _predict_batch(session, batch, threshold)
     log.info(
-        "%d buildings: %d classified, %d without enough imagery, %d not polygons",
+        "%d buildings: %d classified, %d without enough imagery, %d not polygons, "
+        "%d left out as too large for a building (over %d m)",
         len(features),
         len(out),
         low_cover,
         skipped,
+        large,
+        MAX_SIDE_M,
     )
     return {"type": "FeatureCollection", "features": out}

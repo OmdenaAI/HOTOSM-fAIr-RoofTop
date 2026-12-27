@@ -3,14 +3,17 @@ import math
 import pytest
 
 from fair_rooftop.dataset import CONTEXT
+from fair_rooftop.params import MAX_SIDE_M
 from fair_rooftop.window import (
     Window,
     bbox_center_lat,
     bounds,
     crop_window,
+    read_footprint,
     resolution,
     tile_box,
     to_mercator,
+    too_large,
     window_tiles,
 )
 
@@ -123,6 +126,82 @@ def test_coordinates_that_are_not_degrees_raise(bad):
 def test_the_ends_of_the_degree_ranges_are_legal():
     corners = [[-180, -90], [180, -90], [180, 90], [-180, 90], [-180, -90]]
     assert all(map(math.isfinite, bounds(to_mercator({"type": "Polygon", "coordinates": [corners]}))))
+
+
+def _too_large(geom):
+    return too_large(bounds(to_mercator(geom)), bbox_center_lat(geom))
+
+
+@pytest.mark.parametrize("lat", [0.0, 60.0])
+def test_the_size_limit_is_in_ground_metres(lat):
+    assert not _too_large(poly(30.0, lat, MAX_SIDE_M - 1))
+    assert _too_large(poly(30.0, lat, MAX_SIDE_M + 1))
+
+
+def test_the_longest_side_counts():
+    (west, south), _, (east, north) = square(30.0, 60.0, MAX_SIDE_M + 1)[:3]
+    d_lon, d_lat = (east - west) / 50, (north - south) / 50
+    for e, n in ((east, south + d_lat), (west + d_lon, north)):  # a strip to the east, one to the north
+        ring = [[west, south], [e, south], [e, n], [west, n], [west, south]]
+        assert _too_large({"type": "Polygon", "coordinates": [ring]})
+
+
+def test_a_footprint_across_the_180th_meridian_is_too_large():
+    ring = [[179.9, -17.0], [-179.9, -17.0], [-179.9, -16.9999], [179.9, -16.9999], [179.9, -17.0]]
+    assert _too_large({"type": "Polygon", "coordinates": [ring]})
+
+
+@pytest.mark.parametrize(
+    "geom",
+    [
+        None,
+        "POINT (36.8 -1.28)",
+        [36.8, -1.28],
+        {},
+        {"coordinates": [square(36.8, -1.28, 8)]},
+        {"type": None, "coordinates": [square(36.8, -1.28, 8)]},
+        {"type": "Point", "coordinates": [36.8, -1.28]},
+        {"type": "GeometryCollection", "geometries": [poly(36.8, -1.28, 8)]},
+        {"type": "Polygon", "coordinates": []},
+        {"type": "Polygon"},
+    ],
+)
+def test_what_is_not_a_polygon_is_no_footprint(geom):
+    assert read_footprint(geom, 1) is None
+
+
+RING = square(36.8, -1.28, 8)
+UNREADABLE = {
+    "empty ring": ("Polygon", [[]]),
+    "empty parts": ("MultiPolygon", [[], [[]]]),
+    "a ring too few": ("Polygon", RING),
+    "a ring too many": ("Polygon", [[RING]]),
+    "a polygon named multi": ("MultiPolygon", [RING]),
+    "one number": ("Polygon", 36.8),
+    "one number, multi": ("MultiPolygon", 36.8),
+    "text": ("Polygon", "36.8 -1.28"),
+    "numbers as text": ("Polygon", [[[str(lon), str(lat)] for lon, lat in RING]]),
+    "no latitude": ("Polygon", [[[lon] for lon, _ in RING]]),
+    "null position": ("Polygon", [[*RING, None]]),
+    "null number": ("Polygon", [[*RING, [36.8, None]]]),
+}
+
+
+@pytest.mark.parametrize("case", list(UNREADABLE))
+def test_coordinates_that_cannot_be_read_name_the_building(case):
+    kind, coordinates = UNREADABLE[case]
+    with pytest.raises(ValueError) as error:
+        read_footprint({"type": kind, "coordinates": coordinates}, 7)
+    assert str(error.value) == (
+        f"building 7: cannot read the coordinates of this {kind}: expected rings of "
+        f"[longitude, latitude] pairs of numbers, got {str(coordinates)[:80]}"
+    )
+
+
+def test_an_empty_ring_beside_a_good_one_is_read():
+    whole = read_footprint({"type": "Polygon", "coordinates": [RING]}, 1)
+    holed = read_footprint({"type": "Polygon", "coordinates": [RING, []]}, 1)
+    assert bounds(holed) == bounds(whole)
 
 
 def test_bbox_center_lat():
