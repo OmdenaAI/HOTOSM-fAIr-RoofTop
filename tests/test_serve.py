@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from fair_rooftop import serve
-from fair_rooftop.params import CLASSES, GRID, MAX_SIDE_M, MIN_COVER
+from fair_rooftop.params import CLASSES, GRID, MAX_SIDE_M, MIN_COVER, UNKNOWN
 from fair_rooftop.postprocess import pool_logits, softmax
 from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.serve import predict_session
@@ -124,20 +124,29 @@ def test_osm_id_is_null_when_the_input_has_none(chips):
     assert out["features"][0]["properties"]["osm_id"] is None
 
 
-def test_buildings_below_the_threshold_are_left_out(chips):
-    everything = predict_session(LinearSession(), chips[20], buildings(), threshold=0.0)["features"]
-    conf = sorted(f["properties"]["confidence"] for f in everything)
+def answers(out):
+    return [(f["properties"]["roof_material"], f["properties"]["confidence"]) for f in out["features"]]
+
+
+def test_unknown_is_no_class_number():
+    assert UNKNOWN == -1  # published in the STAC item of fAIr's model
+    assert UNKNOWN not in range(len(CLASSES))
+
+
+def test_buildings_below_the_threshold_are_unknown_with_their_confidence(chips):
+    everything = answers(predict_session(LinearSession(), chips[20], buildings(), threshold=0.0))
+    conf = sorted(c for _, c in everything)
     cut = (conf[3] + conf[4]) / 2
-    kept = predict_session(LinearSession(), chips[20], buildings(), threshold=cut)["features"]
-    assert kept == [f for f in everything if f["properties"]["confidence"] > cut]
-    assert len(kept) == 4
+    got = answers(predict_session(LinearSession(), chips[20], buildings(), threshold=cut))
+    assert got == [(k if c > cut else UNKNOWN, c) for k, c in everything]
+    assert sum(k == UNKNOWN for k, _ in got) == 4
 
 
 def test_default_threshold_is_the_one_chosen_on_base_val(chips):
-    everything = predict_session(LinearSession(), chips[20], buildings(), threshold=0.0)["features"]
-    kept = predict_session(LinearSession(), chips[20], buildings())["features"]
-    assert kept == [f for f in everything if f["properties"]["confidence"] >= 0.5]
-    assert 0 < len(kept) < len(everything)
+    everything = answers(predict_session(LinearSession(), chips[20], buildings(), threshold=0.0))
+    got = answers(predict_session(LinearSession(), chips[20], buildings()))
+    assert got == [(k if c >= 0.5 else UNKNOWN, c) for k, c in everything]
+    assert 0 < sum(k == UNKNOWN for k, _ in got) < len(got)
 
 
 def test_building_without_enough_imagery_never_reaches_the_model(chips):
@@ -146,7 +155,13 @@ def test_building_without_enough_imagery_never_reaches_the_model(chips):
     (chips[20] / f"OAM-{x}-{y}-20.tif").unlink()
     session = LinearSession()
     out = predict_session(session, chips[20], buildings(), threshold=0.0)
-    assert 102 not in [f["properties"]["osm_id"] for f in out["features"]]
+    assert [f["properties"]["osm_id"] for f in out["features"]] == [100 + i for i in range(len(TOY_ROOFS))]
+    assert out["features"][2] == {
+        "type": "Feature",
+        "properties": {"roof_material": UNKNOWN, "confidence": None, "osm_id": 102},
+        "geometry": corner["geometry"],
+    }
+    assert json.loads(json.dumps(out)) == out
     assert sum(session.batches) == len(TOY_ROOFS) - 1
 
 
@@ -171,9 +186,8 @@ def test_features_that_are_not_polygons_are_skipped(chips):
 
 def test_no_building_on_the_imagery_gives_an_empty_collection(chips):
     far = {"geometry": {"type": "Polygon", "coordinates": [square(10.0, 45.0, 10)]}}
-    outline = {"geometry": {"type": "Polygon", "coordinates": [square(36.8, -1.28, 2000)]}}
     session = LinearSession()
-    for given in (buildings([]), buildings([far]), buildings([outline])):
+    for given in (buildings([]), buildings([far])):
         out = predict_session(session, chips[20], given, threshold=0.0)
         assert out == {"type": "FeatureCollection", "features": []}
     assert session.batches == []
@@ -184,6 +198,7 @@ def test_buildings_inside_on_the_edge_and_outside_get_the_full_crop_answer(chips
     lons = np.arange(36.7980, 36.8050, 0.00005)  # every 5.5 m, across the gaps between the chips
     row = [{"geometry": {"type": "Polygon", "coordinates": [square(lon, -1.2800, 9)]}} for lon in lons]
     index = chip_index(chips[zoom])
+    columns = [x for _, x, _ in index]
     expected, kinds = [], set()
     for i, roof in enumerate(row):
         merc = to_mercator(roof["geometry"])
@@ -191,11 +206,15 @@ def test_buildings_inside_on_the_edge_and_outside_get_the_full_crop_answer(chips
         rgb, valid = mosaic(win, index)
         mask = roof_mask(merc, win)
         enough = roof_cover(mask, valid) >= MIN_COVER
-        kinds.add((any((zoom, x, y) in index for x, y in window_tiles(win)), enough))
+        xs = [(lon + 180) / 360 * 2**zoom for lon, _ in roof["geometry"]["coordinates"][0]]
+        on_the_area = max(xs) >= min(columns) and min(xs) <= max(columns) + 1
+        kinds.add((on_the_area, enough))
         if enough:
             cls, tok = LinearSession().run(["cls_logits", "token_logits"], {"image": to_input(rgb)[None]})
             probs = softmax(pool_logits(cls, tok, roof_weights(mask)[None]))[0]
             expected.append((100 + i, int(probs.argmax()), pytest.approx(float(probs.max()), abs=1e-4)))
+        elif on_the_area:
+            expected.append((100 + i, UNKNOWN, None))
     assert kinds == {(True, True), (True, False), (False, False)}  # inside, on the edge, outside
 
     out = predict_session(LinearSession(), chips[zoom], buildings(row), threshold=0.0)["features"]
@@ -227,25 +246,26 @@ def test_buildings_outside_the_chips_are_left_out_without_cropping(chips, croppe
         out = predict_session(LinearSession(), chips[20], given, threshold=0.0)
     assert cropped == [roof_windows(TOY_ROOFS[0])[20]]
     assert [f["properties"]["osm_id"] for f in out["features"]] == [103]
-    assert "4 buildings: 1 classified, 3 without enough imagery, 0 not polygons" in caplog.text
+    assert "4 features: 1 classified, 0 unknown" in caplog.text
 
 
 ACROSS_180 = [[179.9, -1.29], [-179.9, -1.29], [-179.9, -1.27], [179.9, -1.27], [179.9, -1.29]]
 
 
 @pytest.mark.parametrize("ring", [square(36.8015, -1.2805, 2000), ACROSS_180])
-def test_a_polygon_too_large_for_a_building_is_left_out_without_cropping(chips, cropped, caplog, ring):
+def test_a_polygon_too_large_for_a_building_is_unknown_without_cropping(chips, cropped, caplog, ring):
     outline = {"geometry": {"type": "Polygon", "coordinates": [ring]}}
     alone = predict_session(LinearSession(), chips[20], buildings(), threshold=0.0)["features"]
     normal = list(cropped)
     cropped.clear()
     with caplog.at_level(logging.INFO):
         out = predict_session(LinearSession(), chips[20], buildings([*TOY_ROOFS, outline]), threshold=0.0)
-    assert out["features"] == alone and len(alone) == len(TOY_ROOFS)
+    assert out["features"][:-1] == alone and len(alone) == len(TOY_ROOFS)
+    assert answers(out)[-1] == (UNKNOWN, None)
     assert cropped == normal
     assert (
-        "9 buildings: 8 classified, 0 without enough imagery, 0 not polygons, "
-        "1 left out as too large for a building (over 500 m)"
+        "9 features: 8 classified, 1 unknown (0 below the threshold, 0 without enough imagery, "
+        "1 too large for a building, over 500 m); left out: 0 outside the chips, 0 not polygons"
     ) in caplog.text
 
 

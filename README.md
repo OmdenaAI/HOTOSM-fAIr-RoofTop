@@ -12,6 +12,12 @@ footprint (metal, concrete, tiles, thatch, sheeting, other). The plan is `docs/p
 
 ## Using the library
 
+New in v0.3.0 (not released yet):
+
+- **Breaking:** `serve.predict_session` returns every building on the imagery. One without an answer has the
+  `roof_material` `params.UNKNOWN` (-1) instead of being left out. Its `confidence` is the model's when that is below
+  the threshold, and null when the model did not see it: under 90 % imaged, or longer than 500 m.
+
 New in v0.2.1: prediction and fine-tuning check a footprint file better. Answers for normal buildings are the same.
 
 - Polygons longer than 500 m, such as the outline of an area, are left out. One of them could fill the memory.

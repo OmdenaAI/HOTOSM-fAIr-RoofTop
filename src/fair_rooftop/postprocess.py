@@ -6,7 +6,7 @@ per-patch logits under the roof weights equals a linear head on [CLS, roof-weigh
 
 import numpy as np
 
-from fair_rooftop.params import MIN_COVER
+from fair_rooftop.params import MIN_COVER, UNKNOWN
 
 
 def pool_logits(cls_logits: np.ndarray, token_logits: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -20,15 +20,15 @@ def softmax(logits: np.ndarray, axis: int = -1) -> np.ndarray:
     return z / z.sum(axis=axis, keepdims=True)
 
 
-def classify(probs: np.ndarray, cover: np.ndarray, threshold: float) -> list[tuple[int, float] | None]:
-    """Top class number and its probability per roof, or None for a dropped roof (design doc §10).
+def classify(probs: np.ndarray, cover: np.ndarray, threshold: float) -> list[tuple[int, float | None]]:
+    """Top class number and its probability per roof (design doc §10).
 
-    As agreed with HOT, a roof is dropped when under MIN_COVER of it is imaged or its top probability is
-    below threshold. There is no no-data class.
+    UNKNOWN with the probability when that is below `threshold`; UNKNOWN with None when under MIN_COVER of the
+    roof is imaged, because the model's answer then says nothing about the roof.
     """
     top = probs.argmax(1)
     conf = probs[np.arange(len(probs)), top]
     return [
-        (int(k), float(c)) if v >= MIN_COVER and c >= threshold else None
+        (UNKNOWN, None) if v < MIN_COVER else (int(k) if c >= threshold else UNKNOWN, float(c))
         for k, c, v in zip(top, conf, cover, strict=True)
     ]

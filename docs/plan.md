@@ -107,11 +107,11 @@ The scores use different classes, pixel sizes and metrics: read them for trends.
 - **Crop:** the same window as the training set: a square around the roof, 1.6× its longest side and at least 24 m, cut from the chips and resized to 224 px. The roof sits in the centre with its surroundings visible.
 - **Mask:** the roof polygon is drawn on the same window and reduced to the 16 × 16 grid of image patches. The model returns a score per patch; the scores under the roof are averaged with the image token's score. fAIr's 3-band input rule holds: the mask is applied after the model, in plain numpy.
 - **Zoom:** each training roof has a z19 and a z20 crop of the same ground area; each epoch uses one of them at random. Every test is scored at both zooms. A fAIr request has one zoom: z20 recommended, z19 the lowest the model was trained on. Prediction also accepts z18, with a warning, because fAIr's CI test runs there. A mapper's fine-tune uses the one zoom of its dataset, z19 or z20.
-- **Missing imagery:** a roof with imagery over less than 90 % of its footprint is dropped from the output, the same way low-confidence buildings are. There is no "no data" class.
+- **Missing imagery:** a roof with imagery over less than 90 % of its footprint comes back as unknown (-1), the same way low-confidence buildings do. Unknown is not a class of the model.
 
 ### Output
 
-Each input polygon comes back with `roof_material` (the class number, see Classes; fAIr's map colours only numbers), `confidence` (0–1) and `osm_id` when the input has it. Buildings below the confidence threshold, or under 90 % imaged, are dropped (HOT's decision). The model declares `mlm:tasks: classification`. Polygons come from a GeoJSON the user gives, or from OSM buildings in the area, as in fAIr's building-damage model.
+Each input polygon comes back with `roof_material` (the class number, see Classes; fAIr's map colours only numbers), `confidence` (0–1) and `osm_id` when the input has it. Buildings below the confidence threshold, under 90 % imaged or longer than 500 m come back as unknown: `roof_material` is -1 (HOT's decision of 2026-12-31). The model declares `mlm:tasks: classification`. Polygons come from a GeoJSON the user gives, or from OSM buildings in the area, as in fAIr's building-damage model.
 
 ### Training
 
@@ -126,7 +126,8 @@ Each input polygon comes back with `roof_material` (the class number, see Classe
 - **Classes tied to one place:** thatch is Nacala and Kakuma, sheeting is almost all Kakuma, "other" is 90% Nacala. Scores on new regions may be lower; the unseen-city tests show it.
 - **Small classes:** about 660 concrete, 930 tiles and 740 sheeting roofs in base train.
 - **Label noise** in Open Cities tags (Dar, Accra): used only as filtered subsets or as hard tests.
-- **HOT's answers (2026-12-10):** the task type is `classification`; there is no "no data" class; low-confidence buildings are dropped; training runs on a Colab L4. The threshold is 0.50, set on base val (2026-12-24).
+- **HOT's answers (2026-12-10):** the task type is `classification`; training runs on a Colab L4. The threshold is 0.50, set on base val (2026-12-24).
+- **Unknown buildings (2026-12-31):** HOT first asked to drop buildings without an answer and to have no "no data" class (2026-12-10). In the review of the fAIr package it asked for the opposite: keep every footprint and mark these ([comment](https://github.com/hotosm/fAIr-models/pull/122#issuecomment-8223050203)).
 - **No paper tests DINOv2 on 15–30 cm African roofs:** the model's real score is unknown until the base run.
 - **Locked (2026-12-24):** `base-v2` is the model fAIr ships (`docs/results/2026-12-22-base-v2.md`).
 - **Small-area fine-tune (2026-12-24):** about 250 roofs of one neighbourhood are enough to beat `base-v2` there, in six areas out of six (`docs/results/2026-12-24-small-area.md`). One zoom is enough for it, as in a fAIr dataset (tested at zoom 19 only), though the gain on the town's test roofs is clear in three of the six areas only (2026-12-26, `docs/results/2026-12-26-one-zoom.md`).
