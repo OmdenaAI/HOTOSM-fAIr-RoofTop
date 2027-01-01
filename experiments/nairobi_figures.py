@@ -90,7 +90,15 @@ def split_map(sides: dict[str, set[Tile]], tiles: set[Tile], path: Path) -> None
     x0, y0 = min(xs), max(ys) + 2.4
     ax.plot([x0, x0 + 500 / metres], [y0, y0], color=INK, linewidth=3, solid_capstyle="butt")
     ax.text(x0 + 500 / metres + 0.3, y0, "500 m", va="center", color=INK, fontsize=10)
-    fig.legend(handles=handles, loc="lower center", ncols=4, frameon=False, labelcolor=INK, fontsize=11)
+    fig.legend(
+        handles=handles,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 0.025),
+        ncols=4,
+        frameon=False,
+        labelcolor=INK,
+        fontsize=11,
+    )
     fig.text(0.5, 0.005, "Imagery: HOT, OpenAerialMap, CC BY 4.0", ha="center", color=MUTED, fontsize=8)
     fig.subplots_adjust(0.01, 0.08, 0.99, 0.99)
     fig.savefig(path, dpi=130)
