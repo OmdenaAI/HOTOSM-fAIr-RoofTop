@@ -49,11 +49,11 @@ def test_classify_returns_top_class_number_and_confidence():
     assert all(type(k) is int and type(c) is float for k, c in got)
 
 
-def test_classify_drops_low_confidence():
+def test_classify_keeps_the_confidence_of_an_unknown_below_the_threshold():
     from fair_rooftop.postprocess import classify
 
     probs = np.array([[0.4, 0.3, 0.1, 0.1, 0.05, 0.05], [0.9, 0.02, 0.02, 0.02, 0.02, 0.02]])
-    assert classify(probs, np.ones(2), threshold=0.5) == [None, (0, 0.9)]
+    assert classify(probs, np.ones(2), threshold=0.5) == [(-1, 0.4), (0, 0.9)]
 
 
 def test_classify_keeps_confidence_equal_to_threshold():
@@ -63,8 +63,8 @@ def test_classify_keeps_confidence_equal_to_threshold():
     assert classify(probs, np.ones(1), threshold=0.5) == [(0, 0.5)]
 
 
-def test_classify_drops_low_cover_even_when_confident():
+def test_classify_gives_no_confidence_without_enough_imagery():
     from fair_rooftop.postprocess import classify
 
     probs = np.array([[0.99, 0.002, 0.002, 0.002, 0.002, 0.002]] * 2)
-    assert classify(probs, np.array([0.89, 0.9]), threshold=0.0) == [None, (0, 0.99)]
+    assert classify(probs, np.array([0.89, 0.9]), threshold=0.0) == [(-1, None), (0, 0.99)]

@@ -8,7 +8,7 @@ import pytest
 from pyproj import Transformer
 
 from fair_rooftop import dataset
-from fair_rooftop.area import build_area_cache, split_chips
+from fair_rooftop.area import build_area_cache, labelled_chips, split_chips
 from fair_rooftop.dataset import make_sample
 from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.window import (
@@ -303,3 +303,15 @@ def test_inputs_are_not_changed(tmp_path):
     split = split_chips(folder, roofs, val_ratio=0.5, seed=0)
     build_area_cache(folder, roofs, split["train"], split["val"], tmp_path / "train")
     assert json.dumps(roofs) == before
+
+
+def test_labelled_chips_hold_the_centre_of_a_labelled_roof(tmp_path):
+    folder = name_chips(tmp_path / "chips", [(0, 0), (1, 0)])
+    nw, ne, _, se = block_chips(0, 0)
+    q = BLOCK_M / 4
+    # the third roof reaches from the last chip of block (0, 0) into the next one; its centre is in the first
+    roofs = [roof(0, 0, q, q), roof(0, 0, q + 9, q), roof(0, 0, BLOCK_M - 1, 3 * q), roof(5, 5, q, q)]
+    assert labelled_chips(folder, roofs) == names([nw, se])
+    assert labelled_chips(folder, [*roofs, roof(0, 0, 3 * q, q)]) == names([nw, ne, se])
+    with pytest.raises(ValueError, match="no labelled roof lies on the chips"):
+        labelled_chips(folder, roofs[-1:])

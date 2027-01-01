@@ -19,9 +19,11 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
 from fair_rooftop.dataset import RoofCache, make_sample, plan_mixed
-from fair_rooftop.evaluate import macro_f1, report
+from fair_rooftop.evaluate import macro_f1, merc_block, report, roof_counts, tune_threshold
 from fair_rooftop.model import BACKBONE, RoofClassifier, load_checkpoint, pool_logits_torch
-from fair_rooftop.params import ZOOMS
+from fair_rooftop.params import CONFIDENCE_THRESHOLD, ZOOMS
+
+TUNE_ROOFS = 1000  # training roofs that `fit_threshold` reads: about 80 s on a laptop's processor
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +31,7 @@ METRICS_FIELDS = [
     "epoch",
     "train_loss",
     "val_loss",
+    "val_accuracy",
     "val_f1_z19",  # empty when the validation cache lacks the zoom
     "val_f1_z20",
     "val_score",
@@ -49,7 +52,7 @@ class TrainConfig:
     warmup_epochs: int = 1
     label_smoothing: float = 0.1
     drop_path: float = 0.1
-    patience: int = 5
+    patience: int = 5  # epochs in a row with no new best score and no new lowest loss; the warm-up is free
     min_delta: float = 0.0
     amp: bool = True
     seed: int = 42
@@ -151,14 +154,18 @@ def evaluate_cache(
     device,
     amp: bool = False,
     label_smoothing: float = 0.0,
+    roofs: np.ndarray | None = None,
 ) -> dict:
     """Macro-F1 and mean cross-entropy (`loss`) of the plain (unaugmented) crops of every roof in a cache at
-    one zoom, with every roof's predicted class (`y_pred`) and its probability (`confidence`)."""
+    one zoom, or of the numbers in `roofs`, with each roof's predicted class (`y_pred`) and its probability
+    (`confidence`)."""
+    roofs = np.arange(cache.n_roofs) if roofs is None else roofs
+    y_true = cache.labels[roofs]
     device = torch.device(device)
     model.eval()
     preds, confs, loss_sum = [], [], 0.0
-    for start in range(0, cache.n_roofs, batch_size):
-        samples = [make_sample(cache, i, zoom) for i in range(start, min(start + batch_size, cache.n_roofs))]
+    for start in range(0, len(roofs), batch_size):
+        samples = [make_sample(cache, int(i), zoom) for i in roofs[start : start + batch_size]]
         image = torch.from_numpy(np.stack([s[0] for s in samples])).to(device)
         weights = torch.from_numpy(np.stack([s[1] for s in samples])).to(device)
         with _autocast(device, amp):
@@ -172,9 +179,9 @@ def evaluate_cache(
     y_pred = np.concatenate(preds) if preds else np.zeros(0, np.int64)
     confidence = np.concatenate(confs) if confs else np.zeros(0, np.float32)
     return {
-        "macro_f1": macro_f1(cache.labels, y_pred),
-        "loss": loss_sum / max(1, cache.n_roofs),
-        "y_true": cache.labels,
+        "macro_f1": macro_f1(y_true, y_pred),
+        "loss": loss_sum / max(1, len(roofs)),
+        "y_true": y_true,
         "y_pred": y_pred,
         "confidence": confidence,
     }
@@ -197,6 +204,11 @@ def _zoom_mean(by_zoom: dict[int, dict], key: str) -> float:
     return float(np.mean([r[key] for r in by_zoom.values()]))
 
 
+def _n_correct(by_zoom: dict[int, dict]) -> int:
+    """Right answers over all zooms; a count, because a mean of accuracies can differ by rounding alone."""
+    return sum(int((r["y_true"] == r["y_pred"]).sum()) for r in by_zoom.values())
+
+
 def _is_valid(by_zoom: dict[int, dict]) -> bool:
     """Whether the loss is finite. The scores do not show it: NaN logits count as class 0, so a broken model
     looks perfect where every roof is metal."""
@@ -208,6 +220,11 @@ def _evaluate_checkpoint(
 ) -> dict[int, dict]:
     """`_evaluate_zooms` of the model loaded from `checkpoint`; raises if its loss is not finite."""
     by_zoom = _evaluate_zooms(model, cache, cfg, device, amp)
+    _check_valid(checkpoint, by_zoom, device)
+    return by_zoom
+
+
+def _check_valid(checkpoint: Path | str, by_zoom: dict[int, dict], device: torch.device) -> None:
     if not _is_valid(by_zoom):
         cause, advice = "the file is damaged", "Use another checkpoint"
         if device.type != "cpu":
@@ -215,7 +232,6 @@ def _evaluate_checkpoint(
             advice += ", or run on the CPU"
         loss = _zoom_mean(by_zoom, "loss")
         raise ValueError(f"{checkpoint} gives no valid predictions (its loss is {loss}): {cause}. {advice}")
-    return by_zoom
 
 
 def _truncate_metrics(path: Path, last_epoch: int) -> None:
@@ -270,7 +286,10 @@ def train(
     """Train, keeping last.pt (resumable) and best.pt (best val score) in out_dir; resumes from last.pt.
     A new run starts from `cfg.init_from`'s weights when set (optimizer, schedule and epochs start fresh);
     `cfg.replay_fraction` of each epoch is drawn from `replay_cache`. Crops are drawn at the zooms of
-    `train_cache`; the score is the macro-F1 on `val_cache`, averaged over its zooms."""
+    `train_cache`; the score is the macro-F1 on `val_cache`, averaged over its zooms. With `cfg.keep_init` an
+    epoch must also get at least as many of its roofs right as the starting weights: macro-F1 can rise on a
+    few rare roofs while many common ones turn wrong. Training goes on while the validation loss still reaches
+    new lows, but the loss never picks the epoch."""
     if cfg.replay_fraction > 0:
         if replay_cache is None:
             raise ValueError("replay_fraction > 0 needs a replay cache")
@@ -306,6 +325,7 @@ def train(
     warmup_steps = cfg.warmup_epochs * steps_per_epoch
 
     start_epoch, best_score, best_epoch, bad_epochs = 0, -math.inf, -1, 0
+    lowest_loss, init_correct = math.inf, 0
     last_path, best_path, metrics_path = (out_dir / n for n in ("last.pt", "best.pt", "metrics.csv"))
     if last_path.exists():
         state = torch.load(last_path, map_location=device, weights_only=True)
@@ -314,6 +334,8 @@ def train(
         scaler.load_state_dict(state["scaler"])
         start_epoch = state["epoch"] + 1
         best_score, best_epoch, bad_epochs = state["best_score"], state["best_epoch"], state["bad_epochs"]
+        # a last.pt from before v0.3.0 has neither, so its run goes on without that check
+        lowest_loss, init_correct = state.get("lowest_loss", math.inf), state.get("init_correct", 0)
         if best_path.exists():  # best.pt is written before last.pt and may be newer
             best = torch.load(best_path, map_location="cpu", weights_only=True)
             if best["score"] > best_score:
@@ -323,9 +345,14 @@ def train(
         log.info("starting from the weights of %s", cfg.init_from)
         if cfg.keep_init:
             val = _evaluate_checkpoint(cfg.init_from, model, val_cache, cfg, device, amp)
-            best_score = _zoom_mean(val, "macro_f1")
+            best_score, lowest_loss = _zoom_mean(val, "macro_f1"), _zoom_mean(val, "loss")
+            init_correct = _n_correct(val)
             _save_best(best_path, model, cfg, best_epoch, best_score)
-            log.info("their val macro-F1 is %.4f; an epoch must beat it to replace them", best_score)
+            log.info(
+                "their val macro-F1 is %.4f; to replace them, an epoch must beat it and get %d or more right",
+                best_score,
+                init_correct,
+            )
     _truncate_metrics(metrics_path, start_epoch - 1)
 
     epoch = start_epoch - 1
@@ -369,18 +396,25 @@ def train(
             losses.append(loss.item())
 
         val = _evaluate_zooms(model, val_cache, cfg, device, amp)
-        score = _zoom_mean(val, "macro_f1")
-        if _is_valid(val) and score > best_score + cfg.min_delta:
-            best_score, best_epoch, bad_epochs = score, epoch, 0
+        score, val_loss, correct = _zoom_mean(val, "macro_f1"), _zoom_mean(val, "loss"), _n_correct(val)
+        improved = _is_valid(val) and score > best_score + cfg.min_delta
+        if improved and correct < init_correct:
+            log.info("epoch %d: not kept, %d right, the start had %d", epoch, correct, init_correct)
+            improved = False
+        if improved:
+            best_score, best_epoch = score, epoch
             _save_best(best_path, model, cfg, epoch, score)
-        else:
-            bad_epochs += 1
+        new_low = val_loss < lowest_loss  # False for NaN
+        if new_low:
+            lowest_loss = val_loss
+        bad_epochs = 0 if improved or new_low or epoch < cfg.warmup_epochs else bad_epochs + 1
         _append_metrics(
             metrics_path,
             {
                 "epoch": epoch,
                 "train_loss": float(np.mean(losses)) if losses else float("nan"),
-                "val_loss": _zoom_mean(val, "loss"),
+                "val_loss": val_loss,
+                "val_accuracy": correct / sum(len(r["y_true"]) for r in val.values()),
                 **{f"val_f1_z{zoom}": val[zoom]["macro_f1"] for zoom in ZOOMS if zoom in val},
                 "val_score": score,
                 "lr_backbone": optimizer.param_groups[top_group]["lr"],
@@ -396,6 +430,8 @@ def train(
                 "best_score": best_score,
                 "best_epoch": best_epoch,
                 "bad_epochs": bad_epochs,
+                "lowest_loss": lowest_loss,
+                "init_correct": init_correct,
                 "config": dataclasses.asdict(cfg),
             },
             last_path,
@@ -404,7 +440,7 @@ def train(
             "epoch %d: loss %.4f, val loss %.4f, val macro-F1 %s (score %.4f; best %.4f, epoch %d) %.0f s",
             epoch,
             float(np.mean(losses)) if losses else float("nan"),
-            _zoom_mean(val, "loss"),
+            val_loss,
             " ".join(f"z{zoom} {r['macro_f1']:.4f}" for zoom, r in val.items()),
             score,
             best_score,
@@ -436,9 +472,9 @@ def finetune(
     """Fine-tune the checkpoint `init_from` on one mapper's area, with the recipe tested in
     experiments/configs/small-area.yaml; `learning_rate` is the heads', the backbone gets a thirtieth.
 
-    <out_dir>/best.pt holds the best epoch's weights, or `init_from`'s own if no epoch scores higher on
-    `val_cache` (`best_epoch` is then -1). A run that was cut off resumes, so give each new run its own
-    `out_dir`.
+    <out_dir>/best.pt holds the best epoch's weights, or `init_from`'s own if no epoch has a higher macro-F1
+    on `val_cache` with at least as many roofs right (`best_epoch` is then -1). A run that was cut off
+    resumes, so give each new run its own `out_dir`.
     """
     cfg = TrainConfig(
         epochs=epochs,
@@ -475,3 +511,50 @@ def score_checkpoint(checkpoint: Path, cache: RoofCache, device: str | None = No
         f1 = {f"{name}_f1": c["f1"] for name, c in rep["classes"].items() if c["support"]}
         by_zoom[zoom] = {"accuracy": rep["accuracy"], "macro_f1": rep["macro_f1"], **f1}
     return {key: _zoom_mean(by_zoom, key) for key in by_zoom[cache.zooms[0]]}
+
+
+def _predict_checkpoint(
+    checkpoint: Path, caches: list[tuple[RoofCache, np.ndarray | None]], device: str | None
+) -> list[dict]:
+    """`evaluate_cache` of a checkpoint on each (one-zoom cache, roofs); raises if a loss is not finite."""
+    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    model, state = load_checkpoint(checkpoint, device)
+    cfg = TrainConfig.from_dict(state["config"])
+    amp = cfg.amp and device.type == "cuda"
+    out = []
+    for cache, roofs in caches:
+        _check_has_roofs(cache)
+        (zoom,) = cache.zooms
+        out.append(
+            evaluate_cache(model, cache, zoom, cfg.val_batch_size, device, amp, cfg.label_smoothing, roofs)
+        )
+        _check_valid(checkpoint, {zoom: out[-1]}, device)
+    return out
+
+
+def chip_counts(checkpoint: Path, cache: RoofCache, device: str | None = None) -> dict[str, dict[str, int]]:
+    """`evaluate.roof_counts` of a checkpoint for each chip of a one-zoom cache, by chip name. Summed over the
+    chips, `evaluate.scores_from_counts` gives the numbers of `score_checkpoint`."""
+    (r,) = _predict_checkpoint(checkpoint, [(cache, None)], device)
+    (zoom,) = cache.zooms
+    tiles = [merc_block(cache.geometry(i, zoom)[0], zoom).split("/") for i in range(cache.n_roofs)]
+    chips = np.array([f"OAM-{x}-{y}-{z}.tif" for z, x, y in tiles])
+    return {
+        str(chip): roof_counts(r["y_true"][chips == chip], r["y_pred"][chips == chip])
+        for chip in np.unique(chips)
+    }
+
+
+def fit_threshold(
+    checkpoint: Path, train_cache: RoofCache, val_cache: RoofCache, seed: int, device: str | None = None
+) -> dict[str, float]:
+    """`evaluate.tune_threshold` for a checkpoint that `finetune` wrote, on up to TUNE_ROOFS random training
+    roofs and all validation roofs. If the checkpoint holds the starting weights, the default stays and no
+    roof is read: that threshold was chosen for them on far more roofs."""
+    if torch.load(checkpoint, map_location="cpu", weights_only=True)["epoch"] == -1:
+        return {"threshold": CONFIDENCE_THRESHOLD}
+    order = np.random.default_rng(seed).permutation(train_cache.n_roofs)
+    results = _predict_checkpoint(
+        checkpoint, [(train_cache, np.sort(order[:TUNE_ROOFS])), (val_cache, None)], device
+    )
+    return tune_threshold(*(v for r in results for v in (r["confidence"], r["y_true"] == r["y_pred"])))

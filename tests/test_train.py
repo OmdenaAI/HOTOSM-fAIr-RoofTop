@@ -14,7 +14,9 @@ from fair_rooftop.model import RoofClassifier, pool_logits_torch
 from fair_rooftop.params import CLASSES, ZOOMS
 from fair_rooftop.train import (
     TrainConfig,
+    chip_counts,
     finetune,
+    fit_threshold,
     lr_factor,
     param_groups,
     save_checkpoint,
@@ -99,6 +101,7 @@ def test_train_writes_outputs(toy_cache, tmp_path):
         "epoch",
         "train_loss",
         "val_loss",
+        "val_accuracy",
         "val_f1_z19",
         "val_f1_z20",
         "val_score",
@@ -356,7 +359,9 @@ def test_base_kept_when_nothing_beats_it(toy_cache, tmp_path, short_epochs):
     settings = dict(epochs=5, batch_size=4, learning_rate=0.0, seed=1, device="cpu")
     result = finetune(toy_cache, toy_cache, path, out, **settings)
     assert result.best_epoch == -1
-    assert result.epochs_run == len(result.train_losses) == len(result.val_losses) == 3  # patience 3
+    assert (
+        result.epochs_run == len(result.train_losses) == len(result.val_losses) == 4
+    )  # warm-up 1, then patience 3
     best = torch.load(out / "best.pt", weights_only=True)
     assert best["epoch"] == -1 and best["score"] == result.best_score
     assert best["model"].keys() == base.keys()
@@ -384,6 +389,69 @@ def test_an_epoch_that_beats_the_base_replaces_it(toy_cache, tmp_path, short_epo
     best = torch.load(out / "best.pt", weights_only=True)
     assert best["epoch"] == 1
     assert not torch.equal(best["model"]["cls_head.weight"], base["cls_head.weight"])
+
+
+@pytest.fixture
+def scripted(metal_cache, tmp_path, short_epochs, monkeypatch):
+    """Fine-tunes with validation results from a list: (macro-F1, loss, roofs right of 10) of the base model,
+    then of each epoch."""
+    _, path = _saved_base(tmp_path)
+
+    def run(results, epochs=None, resume_after=None):
+        script = iter(results)
+
+        def evaluate(*_args, **_kwargs):
+            f1, loss, right = next(script)
+            y_true = np.zeros(10, np.int64)
+            return {
+                "macro_f1": f1,
+                "loss": loss,
+                "y_true": y_true,
+                "y_pred": (np.arange(10) >= right).astype(int),
+            }
+
+        monkeypatch.setattr(train_mod, "evaluate_cache", evaluate)
+        settings = dict(
+            epochs=epochs or len(results) - 1, batch_size=4, learning_rate=1e-3, seed=1, device="cpu"
+        )
+        if resume_after is not None:
+            finetune(metal_cache, metal_cache, path, tmp_path / "ft", **{**settings, "epochs": resume_after})
+        return finetune(metal_cache, metal_cache, path, tmp_path / "ft", **settings)
+
+    return run
+
+
+def test_a_falling_loss_keeps_training_but_never_picks_the_epoch(scripted):
+    falling = [(0.5, 2.0 - i / 10, 5) for i in range(7)]
+    result = scripted(falling)
+    assert result.epochs_run == 6  # patience 3 would stop after 4 on the score alone
+    assert (result.best_epoch, result.best_score) == (-1, 0.5)
+
+
+def test_the_loss_must_fall_below_the_lowest_so_far(scripted):
+    # the base's loss is the first to beat; epoch 1 beats it, the epochs after it only beat the base
+    result = scripted([(0.5, 2.0, 5), (0.5, 3.0, 5), (0.5, 1.0, 5), *[(0.5, 1.5, 5)] * 5])
+    assert result.epochs_run == 5
+
+
+def test_the_warm_up_does_not_count_as_waiting(scripted):
+    assert scripted([(0.5, 2.0, 5)] * 8).epochs_run == 4
+
+
+def test_a_resumed_run_remembers_the_lowest_loss_and_the_base(scripted):
+    results = [(0.5, 2.0, 5), (0.5, 1.0, 5), *[(0.5, 1.5, 5)] * 2, (0.9, 1.5, 4), (0.9, 1.5, 9)]
+    result = scripted(results, resume_after=2)
+    assert (result.epochs_run, result.best_epoch) == (4, -1)
+
+
+def test_an_epoch_with_fewer_roofs_right_than_the_base_is_refused(scripted):
+    result = scripted([(0.5, 2.0, 9), (0.9, 3.0, 8), (0.8, 3.0, 9), (0.95, 3.0, 8)])
+    assert (result.best_epoch, result.best_score) == (1, 0.8)
+
+
+def test_refused_epochs_count_as_waiting(scripted):
+    result = scripted([(0.5, 2.0, 9), *[(0.9, 3.0, 8)] * 6])
+    assert (result.best_epoch, result.epochs_run) == (-1, 4)
 
 
 def test_finetune_uses_no_workers(toy_cache, tmp_path, short_epochs):
@@ -439,7 +507,7 @@ def test_an_epoch_with_nan_loss_never_replaces_the_base(metal_cache, tmp_path, s
         metal_cache, metal_cache, path, out, epochs=5, batch_size=4, learning_rate=1e-3, seed=1, device="cpu"
     )
     assert result.best_epoch == -1 and result.best_score < 1
-    assert result.epochs_run == 3 and all(math.isnan(v) for v in result.val_losses)  # bad epochs: patience 3
+    assert result.epochs_run == 4 and all(math.isnan(v) for v in result.val_losses)  # warm-up 1, patience 3
     best = torch.load(out / "best.pt", weights_only=True)["model"]
     assert all(torch.equal(best[k], base[k]) for k in base)
 
@@ -492,3 +560,48 @@ def test_training_samples_are_writable(toy_cache):
     for epoch in range(8):  # a rotation by 0 degrees passes the resized arrays on without a copy
         image, weights, _ = make_sample(toy_cache, 0, 19, np.random.default_rng(epoch))
         assert image.flags.writeable and weights.flags.writeable
+
+
+def test_chip_counts_add_up_to_the_scores_of_the_checkpoint(toy_set, tmp_path):
+    from fair_rooftop.evaluate import scores_from_counts
+
+    cache = write_cache(toy_set, tmp_path / "z19", zooms=(19,))
+    _, path = _saved_base(tmp_path)
+    counts = chip_counts(path, cache, "cpu")
+    assert len(counts) > 1
+    assert set(counts) <= {p.name for p in (toy_set / "oam").glob("OAM-*-19.tif")}
+    summed = {k: sum(c[k] for c in counts.values()) for k in next(iter(counts.values()))}
+    assert scores_from_counts(summed) == pytest.approx(score_checkpoint(path, cache, "cpu"))
+
+
+def test_the_base_model_keeps_the_default_threshold(metal_cache, tmp_path, monkeypatch):
+    base, path = _saved_base(tmp_path)
+    save_checkpoint({"model": base, "config": {}, "epoch": -1, "score": 0.0}, path)
+    monkeypatch.setattr(train_mod, "evaluate_cache", lambda *a: pytest.fail("no roof should be read"))
+    assert fit_threshold(path, metal_cache, metal_cache, seed=1, device="cpu") == {"threshold": 0.5}
+
+
+def test_threshold_is_fitted_on_a_sample_of_the_training_roofs(metal_cache, tmp_path, monkeypatch):
+    _, path = _saved_base(tmp_path)
+    monkeypatch.setattr(train_mod, "TUNE_ROOFS", 3)
+    read = []
+
+    def evaluate(model, cache, zoom, batch_size, device, amp, smoothing, roofs=None):
+        n = cache.n_roofs if roofs is None else len(roofs)
+        read.append(n)
+        zeros = np.zeros(n, np.int64)
+        return {"loss": 1.0, "y_true": zeros, "y_pred": zeros, "confidence": np.full(n, 0.42)}
+
+    monkeypatch.setattr(train_mod, "evaluate_cache", evaluate)
+    got = fit_threshold(path, metal_cache, metal_cache, seed=1, device="cpu")
+    assert read == [3, metal_cache.n_roofs] and metal_cache.n_roofs > 3
+    assert got["threshold"] == 0.4  # every roof is right at a confidence of 0.42
+
+
+def test_evaluating_some_roofs_gives_their_answers(metal_cache):
+    torch.manual_seed(0)
+    model = RoofClassifier(pretrained=False)
+    everything = train_mod.evaluate_cache(model, metal_cache, 19, 8, "cpu")
+    some = train_mod.evaluate_cache(model, metal_cache, 19, 8, "cpu", roofs=np.array([1, 4]))
+    np.testing.assert_allclose(some["confidence"], everything["confidence"][[1, 4]], rtol=1e-4)
+    assert len(some["y_true"]) == 2

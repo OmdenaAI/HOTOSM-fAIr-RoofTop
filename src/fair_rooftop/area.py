@@ -88,6 +88,26 @@ def _tiles(chip_names: Iterable[str], zoom: int) -> set[Tile]:
     return set(tiles.values())
 
 
+def _roofs_on_chips(chip_folder: Path, features: list[dict]) -> tuple[dict[Tile, Path], list[LabelledRoof]]:
+    """(the chips, the labelled roofs with their centre on one); raises if there is no such roof."""
+    chips = chip_index(chip_folder)
+    zoom = chips_zoom(chips, chip_folder, ZOOMS)
+    roofs = [r for r in _labelled_roofs(features, zoom) if r.chip in chips]
+    if not roofs:
+        raise ValueError(f"no labelled roof lies on the chips in {chip_folder}: label roofs inside this area")
+    return chips, roofs
+
+
+def labelled_chips(chip_folder: Path, features: list[dict]) -> list[str]:
+    """The names of the chips that hold the centre of a labelled roof: the chips worth splitting.
+
+    `features` are as in `split_chips`. Give `build_area_cache` the chips of each side of a split: a roof
+    belongs to the one chip that holds its centre, so to one side.
+    """
+    chips, roofs = _roofs_on_chips(chip_folder, features)
+    return sorted({chips[r.chip].name for r in roofs})
+
+
 def split_blocks(
     blocks: np.ndarray, labels: np.ndarray, share: float, seed: int
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -122,11 +142,7 @@ def split_chips(chip_folder: Path, features: list[dict], val_ratio: float, seed:
     to the chip that holds its centre. The sides share no block, and blocks without a labelled roof are on
     neither.
     """
-    chips = chip_index(chip_folder)
-    zoom = chips_zoom(chips, chip_folder, ZOOMS)
-    roofs = [r for r in _labelled_roofs(features, zoom) if r.chip in chips]
-    if not roofs:
-        raise ValueError(f"no labelled roof lies on the chips in {chip_folder}: label roofs inside this area")
+    chips, roofs = _roofs_on_chips(chip_folder, features)
     blocks = np.array([_block(r.chip) for r in roofs])
     train, val = split_blocks(blocks, np.array([r.label for r in roofs]), val_ratio, seed)
     split = {}
@@ -142,10 +158,10 @@ def build_area_cache(
 ) -> RoofCache:
     """Write the crops of the roofs that belong to `chip_names` to a new cache in `out`.
 
-    Crops are read from the whole folder. `avoid` holds the validation chips when this is the training side: a
-    roof is left out if its context window, all of which augmentation can read, reaches one of them. A roof is
-    also left out when under MIN_COVER of it is imaged. If no roof is left this raises, and `out` then holds
-    an empty cache.
+    Crops are read from the whole folder. `avoid` holds the chips of the sides that must not see this one: the
+    validation and test chips for the training side, the test chips for validation. A roof is left out if its
+    context window, all of which augmentation can read, reaches one of them. A roof is also left out when
+    under MIN_COVER of it is imaged. If no roof is left this raises, and `out` then holds an empty cache.
     """
     chips = chip_index(chip_folder)
     zoom = chips_zoom(chips, chip_folder, ZOOMS)
@@ -165,7 +181,7 @@ def build_area_cache(
     cache = RoofCache.open(out)
     counts = (
         f"of {len(roofs)} labelled roofs, {low_cover} left out for too little imagery and {too_close} "
-        "for being too close to the validation area"
+        "for being too close to the chips to avoid"
     )
     if not cache.n_roofs:
         raise ValueError(

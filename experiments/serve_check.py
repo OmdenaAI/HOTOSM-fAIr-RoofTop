@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fair_rooftop.params import CLASSES, CONFIDENCE_THRESHOLD, ZOOMS
+from fair_rooftop.params import CLASSES, CONFIDENCE_THRESHOLD, UNKNOWN, ZOOMS
 from fair_rooftop.serve import predict_session
 from fair_rooftop.window import ORIGIN, TILE_SIZE, bounds, resolution, to_mercator
 
@@ -61,7 +61,8 @@ def check_split(session: Any, split_dir: Path, roofs_csv: Path, work: Path) -> d
     for z in ZOOMS:
         chips = link_chips(Path(split_dir) / "oam", z, Path(work) / f"z{z}")
         features = predict_session(session, chips, buildings, threshold=0.0)["features"]
-        got = {f["properties"]["osm_id"]: f["properties"] for f in features}
+        known = [f["properties"] for f in features if f["properties"]["roof_material"] != UNKNOWN]
+        got = {p["osm_id"]: p for p in known}
         both = [i for i in expected if i in got]
         different = [i for i in both if got[i]["roof_material"] != CLASSES.index(expected[i][f"pred_z{z}"])]
         gaps = [abs(got[i]["confidence"] - float(expected[i][f"conf_z{z}"])) for i in both]
@@ -131,7 +132,7 @@ def time_sample(session: Any, work: Path) -> dict:
     return {
         "chips": len(tiles),
         "buildings": len(features),
-        "answered": len(out["features"]),
+        "answered": sum(f["properties"]["roof_material"] != UNKNOWN for f in out["features"]),
         "right": right,
         "threads": THREADS,
         "seconds": round(seconds, 1),

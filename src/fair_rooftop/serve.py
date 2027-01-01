@@ -6,10 +6,11 @@ from typing import Any
 
 import numpy as np
 
-from fair_rooftop.params import CONFIDENCE_THRESHOLD, MAX_SIDE_M, MIN_COVER, SERVE_ZOOMS, ZOOMS
+from fair_rooftop.params import CONFIDENCE_THRESHOLD, MAX_SIDE_M, MIN_COVER, SERVE_ZOOMS, UNKNOWN, ZOOMS
 from fair_rooftop.postprocess import classify, pool_logits, softmax
 from fair_rooftop.preprocess import roof_weights, to_input
 from fair_rooftop.window import (
+    ORIGIN,
     TILE_SIZE,
     Window,
     bbox_center_lat,
@@ -19,9 +20,9 @@ from fair_rooftop.window import (
     crop_window,
     mosaic,
     read_footprint,
+    resolution,
     roof_cover,
     roof_mask,
-    tile_box,
     too_large,
 )
 
@@ -51,60 +52,62 @@ def _features(buildings: Any) -> list[dict]:
     )
 
 
-def _touches(win: Window, corners: np.ndarray) -> bool:
-    """Whether a window touches a chip; `corners` are the chips' top-left pixels, (n, 2).
-
-    The window's tiles are not listed: near a pole, where Web Mercator stretches, a small footprint can have
-    millions.
-    """
-    x0, y0, x1, y1 = tile_box(win)
-    x, y = corners.T
-    return bool(((x0 <= x) & (x < x1) & (y0 <= y) & (y < y1)).any())
+Box = tuple[float, float, float, float]  # minx, miny, maxx, maxy in EPSG:3857
 
 
-def _sample(
-    merc: dict, win: Window, chips: dict, corners: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, float] | None:
+def _overlaps(a: Box, b: Box) -> bool:
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def _chips_box(chips: dict, zoom: int) -> Box:
+    """The box around the chips."""
+    tiles = np.array([(x, y) for _, x, y in chips])
+    side = TILE_SIZE * resolution(zoom)
+    (x0, y0), (x1, y1) = tiles.min(0), tiles.max(0) + 1
+    return x0 * side - ORIGIN, ORIGIN - y1 * side, x1 * side - ORIGIN, ORIGIN - y0 * side
+
+
+def _sample(merc: dict, win: Window, chips: dict) -> tuple[np.ndarray, np.ndarray, float]:
     """(model input, roof weights, cover) of one building: the crop the training cache holds.
 
-    `merc` is the building in EPSG:3857 and `win` its crop window. None if the crop touches no chip: most of
-    the buildings, when an area is served in blocks of chips.
+    `merc` is the building in EPSG:3857 and `win` its crop window.
     """
-    if not _touches(win, corners):
-        return None
     rgb, valid = mosaic(win, chips)
     mask = roof_mask(merc, win)
     return to_input(rgb), roof_weights(mask), roof_cover(mask, valid)
 
 
-def _predict_batch(session: Any, batch: list[tuple], threshold: float) -> list[dict]:
-    features, images, weights, covers = zip(*batch, strict=True)
+def _classify_batch(
+    session: Any, batch: list[tuple], threshold: float
+) -> dict[int, tuple[int, float | None]]:
+    """{building number: (class number, confidence)}."""
+    numbers, images, weights, covers = zip(*batch, strict=True)
     cls, tok = session.run(["cls_logits", "token_logits"], {"image": np.stack(images)})
     probs = softmax(pool_logits(cls, tok, np.stack(weights)))
-    out = []
-    for feature, result in zip(features, classify(probs, np.array(covers), threshold), strict=True):
-        if result is None:
-            continue
-        material, confidence = result
-        properties = {
-            "roof_material": material,
-            "confidence": round(confidence, 4),
-            "osm_id": (feature.get("properties") or {}).get("osm_id"),
-        }
-        out.append({"type": "Feature", "properties": properties, "geometry": feature["geometry"]})
-    return out
+    return dict(zip(numbers, classify(probs, np.array(covers), threshold), strict=True))
+
+
+def _result(feature: dict, material: int, confidence: float | None) -> dict:
+    properties = {
+        "roof_material": material,
+        "confidence": None if confidence is None else round(confidence, 4),
+        "osm_id": (feature.get("properties") or {}).get("osm_id"),
+    }
+    return {"type": "Feature", "properties": properties, "geometry": feature["geometry"]}
 
 
 def predict_session(
     session: Any, chip_folder: Path, buildings: dict, threshold: float = CONFIDENCE_THRESHOLD
 ) -> dict:
-    """GeoJSON FeatureCollection with the `roof_material`, `confidence` and `osm_id` of each building.
+    """GeoJSON FeatureCollection with the `roof_material`, `confidence` and `osm_id` of each building on the
+    imagery, in the order given.
 
     `roof_material` is the class number, the index into CLASSES: fAIr's map colours only numbers.
     `chip_folder` holds the OAM-<x>-<y>-<z>.tif chips of one zoom of SERVE_ZOOMS and `buildings` is a
-    FeatureCollection of footprints in EPSG:4326. A building is left out when under MIN_COVER of it is imaged
-    or its confidence is below `threshold`. Features that are not polygons, and polygons over MAX_SIDE_M long,
-    are skipped, but a file with features and no polygon at all raises.
+    FeatureCollection of footprints in EPSG:4326. A building is UNKNOWN when its confidence is below
+    `threshold`, and UNKNOWN with the confidence None when the model did not see it: under MIN_COVER of it is
+    imaged, or it is over MAX_SIDE_M long. Buildings outside the box around the chips, and features that are
+    not polygons, are left out, but a file with features and no polygon at all raises.
     """
     if not 0.0 <= threshold <= 1.0:
         raise ValueError(f"threshold must be between 0 and 1, got {threshold}")
@@ -118,41 +121,51 @@ def predict_session(
             zoom,
             trained,
         )
-    corners = np.array([(x, y) for _, x, y in chips]) * TILE_SIZE
-    out, batch = [], []
-    skipped = large = low_cover = 0
-    for n, feature in enumerate(features, start=1):
+    area = _chips_box(chips, zoom)
+    answers: dict[int, tuple[int, float | None]] = {}
+    batch = []
+    skipped = outside = large = low_cover = 0
+    for n, feature in enumerate(features):
         geometry = feature.get("geometry")
-        merc = read_footprint(geometry, n)
+        merc = read_footprint(geometry, n + 1)
         if merc is None:
             skipped += 1
             continue
         box, lat = bounds(merc), bbox_center_lat(geometry)
+        if not _overlaps(box, area):
+            outside += 1
+            continue
+        answers[n] = (UNKNOWN, None)
         if too_large(box, lat):
             large += 1
             continue
-        sample = _sample(merc, crop_window(box, lat, zoom), chips, corners)
-        if sample is None or sample[-1] < MIN_COVER:
+        sample = _sample(merc, crop_window(box, lat, zoom), chips)
+        if sample[-1] < MIN_COVER:
             low_cover += 1
             continue
-        batch.append((feature, *sample))
+        batch.append((n, *sample))
         if len(batch) == BATCH:
-            out += _predict_batch(session, batch, threshold)
+            answers |= _classify_batch(session, batch, threshold)
             batch = []
     if features and skipped == len(features):
         raise ValueError(
             f"none of the {len(features)} features is a polygon: use a file of building outlines, not points"
         )
     if batch:
-        out += _predict_batch(session, batch, threshold)
+        answers |= _classify_batch(session, batch, threshold)
+    unknown = sum(material == UNKNOWN for material, _ in answers.values())
     log.info(
-        "%d buildings: %d classified, %d without enough imagery, %d not polygons, "
-        "%d left out as too large for a building (over %d m)",
+        "%d features: %d classified, %d unknown (%d below the threshold, %d without enough imagery, "
+        "%d too large for a building, over %d m); left out: %d outside the chips, %d not polygons",
         len(features),
-        len(out),
+        len(answers) - unknown,
+        unknown,
+        unknown - low_cover - large,
         low_cover,
-        skipped,
         large,
         MAX_SIDE_M,
+        outside,
+        skipped,
     )
-    return {"type": "FeatureCollection", "features": out}
+    # A dict keeps the place of a key that is written again, so the answers are in the order given.
+    return {"type": "FeatureCollection", "features": [_result(features[n], *a) for n, a in answers.items()]}

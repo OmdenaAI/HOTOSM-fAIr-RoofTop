@@ -1,11 +1,15 @@
 """Classification metrics (design doc §7). Torch-free."""
 
 import math
+from collections.abc import Mapping
 
 import numpy as np
 
-from fair_rooftop.params import CLASSES
+from fair_rooftop.params import CLASSES, CONFIDENCE_THRESHOLD
 from fair_rooftop.window import ORIGIN
+
+THRESHOLDS = tuple(round(0.30 + 0.05 * k, 2) for k in range(9))  # that `tune_threshold` tries: 0.30 to 0.70
+MIN_ANSWERED = 0.9  # share of the validation roofs that a threshold above the default must still answer
 
 
 def confusion(y_true: np.ndarray, y_pred: np.ndarray, n_classes: int = len(CLASSES)) -> np.ndarray:
@@ -68,6 +72,65 @@ def report(
             for k, name in enumerate(classes)
         },
         "confusion": cm.tolist(),
+    }
+
+
+def roof_counts(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, int]:
+    """Per class, the roofs that have it, that are predicted as it, and both. The counts of several groups of
+    roofs can be added up before `scores_from_counts`."""
+    cm = confusion(y_true, y_pred)
+    columns = {"true": cm.sum(1), "predicted": cm.sum(0), "right": np.diag(cm)}
+    return {f"{name}_{key}": int(v[k]) for key, v in columns.items() for k, name in enumerate(CLASSES)}
+
+
+def scores_from_counts(counts: Mapping[str, float]) -> dict[str, float]:
+    """`accuracy`, `macro_f1` and `<class>_f1` of the classes present, from `roof_counts`; the same numbers as
+    `report`. Raises on counts of no roofs."""
+    present = [name for name in CLASSES if counts[f"{name}_true"]]
+    if not present:
+        raise ValueError("there are no roofs to score")
+    f1 = {
+        f"{name}_f1": 2 * counts[f"{name}_right"] / (counts[f"{name}_true"] + counts[f"{name}_predicted"])
+        for name in present
+    }
+    right = sum(counts[f"{name}_right"] for name in CLASSES)
+    total = sum(counts[f"{name}_true"] for name in CLASSES)
+    return {"accuracy": right / total, "macro_f1": sum(f1.values()) / len(f1), **f1}
+
+
+def tune_threshold(
+    train_confidence: np.ndarray,
+    train_right: np.ndarray,
+    val_confidence: np.ndarray,
+    val_right: np.ndarray,
+    default: float = CONFIDENCE_THRESHOLD,
+) -> dict[str, float]:
+    """The confidence threshold for a fine-tuned model: the best of THRESHOLDS on the training roofs, kept
+    only if it also beats `default` on the validation roofs.
+
+    A right answer earns 1, a wrong one costs 1 and an unknown roof is 0; accuracy cannot tune a threshold,
+    which never changes a class. To beat `default`, the gain must be at least 2 roofs and more than the square
+    root of the roofs whose answer changes, which is about what chance gives. Ties go to the threshold nearest
+    `default`.
+    """
+
+    def points(confidence: np.ndarray, right: np.ndarray, threshold: float) -> int:
+        answered = confidence >= threshold
+        return int((answered & right).sum()) - int((answered & ~right).sum())
+
+    best = max(
+        THRESHOLDS, key=lambda t: (points(train_confidence, train_right, t), -abs(round(t - default, 2)))
+    )
+    gain = points(val_confidence, val_right, best) - points(val_confidence, val_right, default)
+    changed = int(((val_confidence >= best) != (val_confidence >= default)).sum())
+    answers_enough = best <= default or (val_confidence >= best).mean() >= MIN_ANSWERED
+    threshold = best if gain >= 2 and gain > math.sqrt(changed) and answers_enough else default
+    return {
+        "threshold": threshold,
+        "train_best": best,
+        "val_score": points(val_confidence, val_right, threshold) / len(val_right),
+        "val_score_default": points(val_confidence, val_right, default) / len(val_right),
+        "val_answered": float((val_confidence >= threshold).mean()),
     }
 
 

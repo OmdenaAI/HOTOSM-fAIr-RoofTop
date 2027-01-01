@@ -1,6 +1,7 @@
 """Fixed values shared by training and serving (design doc §4 and §5)."""
 
 CLASSES = ("metal", "concrete", "tiles", "thatch", "sheeting", "other")  # index = label
+UNKNOWN = -1  # roof_material of a building without an answer; never a label
 ZOOMS = (19, 20)  # training
 SERVE_ZOOMS = (18, 19, 20)  # serving also takes 18, with a warning: fAIr's CI tests run on it
 

@@ -170,7 +170,7 @@ def test_one_area_runs_from_tiles_to_scores(toy_run, monkeypatch):
         "test": {"base", "tuned"},
     }
     assert (toy_run.folder / "best.pt").exists() and not (toy_run.folder / "last.pt").exists()
-    assert "too close to the validation area" in (toy_run.folder / "run.log").read_text()
+    assert "too close to the chips to avoid" in (toy_run.folder / "run.log").read_text()
     assert "| toy | e1-b4-lr0.0003-v0.25-s0 |" in fair_area.markdown([row])
 
     monkeypatch.setattr(fair_area, "finetune", None)

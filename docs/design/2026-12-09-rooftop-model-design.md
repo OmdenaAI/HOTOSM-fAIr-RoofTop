@@ -101,7 +101,7 @@ Window sizes are roughly 160–400 px at z20 and 80–200 px at z19 [P: from the
 - Batch 64. Epoch length 20,000 roofs.
 - Seed fixed and logged.
 
-**Base run** (`configs/base.yaml`): base/train, up to 30 epochs. Early stopping on base/val with patience 5; the score is the mean of macro-F1 at z19 and at z20.
+**Base run** (`configs/base.yaml`): base/train, up to 30 epochs. Early stopping on base/val with patience 5; the score is the mean of macro-F1 at z19 and at z20. Since v0.3.0 an epoch with a new lowest validation loss also counts as progress, and the warm-up does not count as waiting; `base-v2` was trained before this.
 
 **Shipped weights:** fAIr ships the **base model** as RoofTop's starting checkpoint; mappers fine-tune from it (decided by the user, 2026-12-09). The HOT fine-tune is therefore the stand-in for a mapper's fine-tune: it shows what fine-tuning on one place gains there and loses elsewhere.
 
@@ -158,19 +158,20 @@ While it trains (this sprint if time allows, otherwise next): `evaluate.py` and 
 **Inputs:**
 - `chip_folder`: the `OAM-{x}-{y}-{z}.tif` chips of one request. The zoom is read from their names and must be 19 or 20, or 18 with a warning since v0.2.0.
 - `buildings`: GeoJSON polygons in EPSG:4326. Features that are not polygons are skipped.
-  - A polygon whose bounding box is longer than 500 m on the ground (`MAX_SIDE_M`) is left out before its crop is allocated, also in fine-tuning, since v0.2.1. The longest roof of the base training table is 290 m [V]; the limit itself is a choice [P].
+  - A polygon whose bounding box is longer than 500 m on the ground (`MAX_SIDE_M`) is not cropped, also in fine-tuning, since v0.2.1. The longest roof of the base training table is 290 m [V]; the limit itself is a choice [P].
   - A file with features but no polygon raises an error, since v0.2.1 [V]. No features, or no building on the chips, gives an empty answer.
   - A polygon whose coordinates cannot be read raises an error with its number in the file, also in fine-tuning, since v0.2.1 [V].
 - For each polygon: the window, mosaic and cover steps of §5. Roofs with cover ≥ 0.9 are preprocessed and sent to the model in batches of 16. Then `pool_logits`, softmax, and the top class with its probability as `confidence`.
 
 **Output properties:**
-- `roof_material`: the class number, 0 to 5, since v0.2.0 (`2026-12-26-fair-package-design.md`). There is no `no_data` class [V: HOT, 2026-12-10].
-- `confidence`: the top-class probability.
+- `roof_material`: the class number, 0 to 5, since v0.2.0 (`2026-12-26-fair-package-design.md`), or -1 (`UNKNOWN`) for a building without an answer, since v0.3.0.
+- `confidence`: the top-class probability; null when the model did not see the building.
 - `osm_id`, copied from the input when it has one.
 
-**Dropped buildings.** A building is left out of the output when:
-- under 90 % of its footprint is imaged. HOT ruled out a no-data class; these roofs are dropped like low-confidence ones [V: 2026-12-10].
-- its confidence is below `confidence_threshold`. HOT wants low-confidence buildings dropped [V: HOT, 2026-12-10], as the building-damage model does. The default is 0.50, chosen on base/val (`docs/results/2026-12-22-base-v2.md`) [V]; it goes into the STAC item [P].
+**Unknown buildings.** Since v0.3.0 every footprint that overlaps the box around the chips comes back, in the order given. HOT had asked to drop buildings without an answer [V: 2026-12-10], then asked to keep and mark them [V: HOT, 2026-12-31, https://github.com/hotosm/fAIr-models/pull/122#issuecomment-8223050203]. A building is unknown when:
+- under 90 % of its footprint is imaged (confidence null).
+- it is longer than `MAX_SIDE_M` (confidence null).
+- its confidence is below `confidence_threshold`; the confidence stays in the output. The default is 0.50, chosen on base/val (`docs/results/2026-12-22-base-v2.md`) [V]; it goes into the STAC item [P].
 
 **CPU budget.** The target was under 50 ms per roof on 2 threads. Measured: about 90 ms per roof on a laptop CPU [V] (94 ms through `predict_session`, crops included), so 1,000 buildings take about 1.5 minutes per request. That is acceptable for a batch job, but it misses the target. If HOT needs faster, options for the fAIr pack ticket are dynamic int8 quantisation of the ONNX graph, or ORT graph optimisation [P].
 
@@ -230,8 +231,8 @@ Kept from this repo rather than from Trees: `docs/plan.md` and this spec are com
 
 Answered by HOT on 2026-12-10 [V]:
 - `mlm:tasks` is `classification`.
-- No `no_data` class. Roofs under 90 % cover are dropped (§10).
-- Low-confidence buildings are dropped (§10).
+- No `no_data` class. Roofs under 90 % cover are dropped. Changed by HOT on 2026-12-31: they come back as unknown (§10).
+- Low-confidence buildings are dropped. Changed by HOT on 2026-12-31, in the same way (§10).
 - The Colab GPU is an L4, which the numbers in §6 assume.
 
 Settled on 2026-12-24: the default `confidence_threshold` is 0.50, chosen on base/val.

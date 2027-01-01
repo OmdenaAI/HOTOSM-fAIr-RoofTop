@@ -12,6 +12,20 @@ footprint (metal, concrete, tiles, thatch, sheeting, other). The plan is `docs/p
 
 ## Using the library
 
+New in v0.3.0 (not released yet):
+
+- **Breaking:** `serve.predict_session` returns every building on the imagery. One without an answer has the
+  `roof_material` `params.UNKNOWN` (-1) instead of being left out. Its `confidence` is the model's when that is below
+  the threshold, and null when the model did not see it: under 90 % imaged, or longer than 500 m.
+- `train.finetune` keeps the base model unless an epoch has a higher macro F1 and at least as many validation roofs
+  right.
+- Training stops after `patience` epochs in a row with neither a new best score nor a new lowest validation loss. The
+  warm-up does not count. Before, only the score counted.
+- `area.labelled_chips` names the chips to split when another tool makes the split, such as fAIr's `spatial_split`.
+  `train.chip_counts` and `evaluate.scores_from_counts` score a model chip by chip.
+- `train.fit_threshold` fits the confidence threshold of a fine-tuned model to its area. It keeps 0.5 unless another
+  threshold is clearly better on the validation roofs.
+
 New in v0.2.1: prediction and fine-tuning check a footprint file better. Answers for normal buildings are the same.
 
 - Polygons longer than 500 m, such as the outline of an area, are left out. One of them could fill the memory.
@@ -66,7 +80,8 @@ request. Merged branches are kept, not deleted, as a record.
 | `feat/license` | MIT licence for the code | Finished, merged into `dev` |
 | `feat/results-notes` | base-v2 results: base val scores and the int8 check | Finished, merged into `dev` |
 | `feat/fair-finetune` | Library v0.2.0: class numbers, zoom 18, fine-tuning one area at one zoom | Finished, merged into `dev` |
-| `feat/footprint-checks` | Library v0.2.1: too large, broken and missing polygons in a footprint file | In progress |
+| `feat/footprint-checks` | Library v0.2.1: too large, broken and missing polygons in a footprint file | Finished, merged into `dev` |
+| `feat/v0.3.0-review` | HOT's review of the fAIr package: unknown buildings, training rules, scores per chip, threshold fitting | In progress |
 
 New branches start from `dev` and are named by kind:
 
