@@ -29,6 +29,7 @@ METRICS_FIELDS = [
     "epoch",
     "train_loss",
     "val_loss",
+    "val_accuracy",
     "val_f1_z19",  # empty when the validation cache lacks the zoom
     "val_f1_z20",
     "val_score",
@@ -49,7 +50,7 @@ class TrainConfig:
     warmup_epochs: int = 1
     label_smoothing: float = 0.1
     drop_path: float = 0.1
-    patience: int = 5
+    patience: int = 5  # epochs in a row with no new best score and no new lowest loss; the warm-up is free
     min_delta: float = 0.0
     amp: bool = True
     seed: int = 42
@@ -197,6 +198,11 @@ def _zoom_mean(by_zoom: dict[int, dict], key: str) -> float:
     return float(np.mean([r[key] for r in by_zoom.values()]))
 
 
+def _n_correct(by_zoom: dict[int, dict]) -> int:
+    """Right answers over all zooms; a count, because a mean of accuracies can differ by rounding alone."""
+    return sum(int((r["y_true"] == r["y_pred"]).sum()) for r in by_zoom.values())
+
+
 def _is_valid(by_zoom: dict[int, dict]) -> bool:
     """Whether the loss is finite. The scores do not show it: NaN logits count as class 0, so a broken model
     looks perfect where every roof is metal."""
@@ -270,7 +276,10 @@ def train(
     """Train, keeping last.pt (resumable) and best.pt (best val score) in out_dir; resumes from last.pt.
     A new run starts from `cfg.init_from`'s weights when set (optimizer, schedule and epochs start fresh);
     `cfg.replay_fraction` of each epoch is drawn from `replay_cache`. Crops are drawn at the zooms of
-    `train_cache`; the score is the macro-F1 on `val_cache`, averaged over its zooms."""
+    `train_cache`; the score is the macro-F1 on `val_cache`, averaged over its zooms. With `cfg.keep_init` an
+    epoch must also get at least as many of its roofs right as the starting weights: macro-F1 can rise on a
+    few rare roofs while many common ones turn wrong. Training goes on while the validation loss still reaches
+    new lows, but the loss never picks the epoch."""
     if cfg.replay_fraction > 0:
         if replay_cache is None:
             raise ValueError("replay_fraction > 0 needs a replay cache")
@@ -306,6 +315,7 @@ def train(
     warmup_steps = cfg.warmup_epochs * steps_per_epoch
 
     start_epoch, best_score, best_epoch, bad_epochs = 0, -math.inf, -1, 0
+    lowest_loss, init_correct = math.inf, 0
     last_path, best_path, metrics_path = (out_dir / n for n in ("last.pt", "best.pt", "metrics.csv"))
     if last_path.exists():
         state = torch.load(last_path, map_location=device, weights_only=True)
@@ -314,6 +324,8 @@ def train(
         scaler.load_state_dict(state["scaler"])
         start_epoch = state["epoch"] + 1
         best_score, best_epoch, bad_epochs = state["best_score"], state["best_epoch"], state["bad_epochs"]
+        # a last.pt from before v0.3.0 has neither, so its run goes on without that check
+        lowest_loss, init_correct = state.get("lowest_loss", math.inf), state.get("init_correct", 0)
         if best_path.exists():  # best.pt is written before last.pt and may be newer
             best = torch.load(best_path, map_location="cpu", weights_only=True)
             if best["score"] > best_score:
@@ -323,9 +335,14 @@ def train(
         log.info("starting from the weights of %s", cfg.init_from)
         if cfg.keep_init:
             val = _evaluate_checkpoint(cfg.init_from, model, val_cache, cfg, device, amp)
-            best_score = _zoom_mean(val, "macro_f1")
+            best_score, lowest_loss = _zoom_mean(val, "macro_f1"), _zoom_mean(val, "loss")
+            init_correct = _n_correct(val)
             _save_best(best_path, model, cfg, best_epoch, best_score)
-            log.info("their val macro-F1 is %.4f; an epoch must beat it to replace them", best_score)
+            log.info(
+                "their val macro-F1 is %.4f; to replace them, an epoch must beat it and get %d or more right",
+                best_score,
+                init_correct,
+            )
     _truncate_metrics(metrics_path, start_epoch - 1)
 
     epoch = start_epoch - 1
@@ -369,18 +386,25 @@ def train(
             losses.append(loss.item())
 
         val = _evaluate_zooms(model, val_cache, cfg, device, amp)
-        score = _zoom_mean(val, "macro_f1")
-        if _is_valid(val) and score > best_score + cfg.min_delta:
-            best_score, best_epoch, bad_epochs = score, epoch, 0
+        score, val_loss, correct = _zoom_mean(val, "macro_f1"), _zoom_mean(val, "loss"), _n_correct(val)
+        improved = _is_valid(val) and score > best_score + cfg.min_delta
+        if improved and correct < init_correct:
+            log.info("epoch %d: not kept, %d right, the start had %d", epoch, correct, init_correct)
+            improved = False
+        if improved:
+            best_score, best_epoch = score, epoch
             _save_best(best_path, model, cfg, epoch, score)
-        else:
-            bad_epochs += 1
+        new_low = val_loss < lowest_loss  # False for NaN
+        if new_low:
+            lowest_loss = val_loss
+        bad_epochs = 0 if improved or new_low or epoch < cfg.warmup_epochs else bad_epochs + 1
         _append_metrics(
             metrics_path,
             {
                 "epoch": epoch,
                 "train_loss": float(np.mean(losses)) if losses else float("nan"),
-                "val_loss": _zoom_mean(val, "loss"),
+                "val_loss": val_loss,
+                "val_accuracy": correct / sum(len(r["y_true"]) for r in val.values()),
                 **{f"val_f1_z{zoom}": val[zoom]["macro_f1"] for zoom in ZOOMS if zoom in val},
                 "val_score": score,
                 "lr_backbone": optimizer.param_groups[top_group]["lr"],
@@ -396,6 +420,8 @@ def train(
                 "best_score": best_score,
                 "best_epoch": best_epoch,
                 "bad_epochs": bad_epochs,
+                "lowest_loss": lowest_loss,
+                "init_correct": init_correct,
                 "config": dataclasses.asdict(cfg),
             },
             last_path,
@@ -404,7 +430,7 @@ def train(
             "epoch %d: loss %.4f, val loss %.4f, val macro-F1 %s (score %.4f; best %.4f, epoch %d) %.0f s",
             epoch,
             float(np.mean(losses)) if losses else float("nan"),
-            _zoom_mean(val, "loss"),
+            val_loss,
             " ".join(f"z{zoom} {r['macro_f1']:.4f}" for zoom, r in val.items()),
             score,
             best_score,
@@ -436,9 +462,9 @@ def finetune(
     """Fine-tune the checkpoint `init_from` on one mapper's area, with the recipe tested in
     experiments/configs/small-area.yaml; `learning_rate` is the heads', the backbone gets a thirtieth.
 
-    <out_dir>/best.pt holds the best epoch's weights, or `init_from`'s own if no epoch scores higher on
-    `val_cache` (`best_epoch` is then -1). A run that was cut off resumes, so give each new run its own
-    `out_dir`.
+    <out_dir>/best.pt holds the best epoch's weights, or `init_from`'s own if no epoch has a higher macro-F1
+    on `val_cache` with at least as many roofs right (`best_epoch` is then -1). A run that was cut off
+    resumes, so give each new run its own `out_dir`.
     """
     cfg = TrainConfig(
         epochs=epochs,

@@ -99,6 +99,7 @@ def test_train_writes_outputs(toy_cache, tmp_path):
         "epoch",
         "train_loss",
         "val_loss",
+        "val_accuracy",
         "val_f1_z19",
         "val_f1_z20",
         "val_score",
@@ -356,7 +357,9 @@ def test_base_kept_when_nothing_beats_it(toy_cache, tmp_path, short_epochs):
     settings = dict(epochs=5, batch_size=4, learning_rate=0.0, seed=1, device="cpu")
     result = finetune(toy_cache, toy_cache, path, out, **settings)
     assert result.best_epoch == -1
-    assert result.epochs_run == len(result.train_losses) == len(result.val_losses) == 3  # patience 3
+    assert (
+        result.epochs_run == len(result.train_losses) == len(result.val_losses) == 4
+    )  # warm-up 1, then patience 3
     best = torch.load(out / "best.pt", weights_only=True)
     assert best["epoch"] == -1 and best["score"] == result.best_score
     assert best["model"].keys() == base.keys()
@@ -384,6 +387,69 @@ def test_an_epoch_that_beats_the_base_replaces_it(toy_cache, tmp_path, short_epo
     best = torch.load(out / "best.pt", weights_only=True)
     assert best["epoch"] == 1
     assert not torch.equal(best["model"]["cls_head.weight"], base["cls_head.weight"])
+
+
+@pytest.fixture
+def scripted(metal_cache, tmp_path, short_epochs, monkeypatch):
+    """Fine-tunes with validation results from a list: (macro-F1, loss, roofs right of 10) of the base model,
+    then of each epoch."""
+    _, path = _saved_base(tmp_path)
+
+    def run(results, epochs=None, resume_after=None):
+        script = iter(results)
+
+        def evaluate(*_args, **_kwargs):
+            f1, loss, right = next(script)
+            y_true = np.zeros(10, np.int64)
+            return {
+                "macro_f1": f1,
+                "loss": loss,
+                "y_true": y_true,
+                "y_pred": (np.arange(10) >= right).astype(int),
+            }
+
+        monkeypatch.setattr(train_mod, "evaluate_cache", evaluate)
+        settings = dict(
+            epochs=epochs or len(results) - 1, batch_size=4, learning_rate=1e-3, seed=1, device="cpu"
+        )
+        if resume_after is not None:
+            finetune(metal_cache, metal_cache, path, tmp_path / "ft", **{**settings, "epochs": resume_after})
+        return finetune(metal_cache, metal_cache, path, tmp_path / "ft", **settings)
+
+    return run
+
+
+def test_a_falling_loss_keeps_training_but_never_picks_the_epoch(scripted):
+    falling = [(0.5, 2.0 - i / 10, 5) for i in range(7)]
+    result = scripted(falling)
+    assert result.epochs_run == 6  # patience 3 would stop after 4 on the score alone
+    assert (result.best_epoch, result.best_score) == (-1, 0.5)
+
+
+def test_the_loss_must_fall_below_the_lowest_so_far(scripted):
+    # the base's loss is the first to beat; epoch 1 beats it, the epochs after it only beat the base
+    result = scripted([(0.5, 2.0, 5), (0.5, 3.0, 5), (0.5, 1.0, 5), *[(0.5, 1.5, 5)] * 5])
+    assert result.epochs_run == 5
+
+
+def test_the_warm_up_does_not_count_as_waiting(scripted):
+    assert scripted([(0.5, 2.0, 5)] * 8).epochs_run == 4
+
+
+def test_a_resumed_run_remembers_the_lowest_loss_and_the_base(scripted):
+    results = [(0.5, 2.0, 5), (0.5, 1.0, 5), *[(0.5, 1.5, 5)] * 2, (0.9, 1.5, 4), (0.9, 1.5, 9)]
+    result = scripted(results, resume_after=2)
+    assert (result.epochs_run, result.best_epoch) == (4, -1)
+
+
+def test_an_epoch_with_fewer_roofs_right_than_the_base_is_refused(scripted):
+    result = scripted([(0.5, 2.0, 9), (0.9, 3.0, 8), (0.8, 3.0, 9), (0.95, 3.0, 8)])
+    assert (result.best_epoch, result.best_score) == (1, 0.8)
+
+
+def test_refused_epochs_count_as_waiting(scripted):
+    result = scripted([(0.5, 2.0, 9), *[(0.9, 3.0, 8)] * 6])
+    assert (result.best_epoch, result.epochs_run) == (-1, 4)
 
 
 def test_finetune_uses_no_workers(toy_cache, tmp_path, short_epochs):
@@ -439,7 +505,7 @@ def test_an_epoch_with_nan_loss_never_replaces_the_base(metal_cache, tmp_path, s
         metal_cache, metal_cache, path, out, epochs=5, batch_size=4, learning_rate=1e-3, seed=1, device="cpu"
     )
     assert result.best_epoch == -1 and result.best_score < 1
-    assert result.epochs_run == 3 and all(math.isnan(v) for v in result.val_losses)  # bad epochs: patience 3
+    assert result.epochs_run == 4 and all(math.isnan(v) for v in result.val_losses)  # warm-up 1, patience 3
     best = torch.load(out / "best.pt", weights_only=True)["model"]
     assert all(torch.equal(best[k], base[k]) for k in base)
 

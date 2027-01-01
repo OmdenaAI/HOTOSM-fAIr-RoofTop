@@ -101,7 +101,7 @@ Window sizes are roughly 160–400 px at z20 and 80–200 px at z19 [P: from the
 - Batch 64. Epoch length 20,000 roofs.
 - Seed fixed and logged.
 
-**Base run** (`configs/base.yaml`): base/train, up to 30 epochs. Early stopping on base/val with patience 5; the score is the mean of macro-F1 at z19 and at z20.
+**Base run** (`configs/base.yaml`): base/train, up to 30 epochs. Early stopping on base/val with patience 5; the score is the mean of macro-F1 at z19 and at z20. Since v0.3.0 an epoch with a new lowest validation loss also counts as progress, and the warm-up does not count as waiting; `base-v2` was trained before this.
 
 **Shipped weights:** fAIr ships the **base model** as RoofTop's starting checkpoint; mappers fine-tune from it (decided by the user, 2026-12-09). The HOT fine-tune is therefore the stand-in for a mapper's fine-tune: it shows what fine-tuning on one place gains there and loses elsewhere.
 
