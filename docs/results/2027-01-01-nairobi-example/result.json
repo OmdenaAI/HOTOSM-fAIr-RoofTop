@@ -1,0 +1,664 @@
+{
+ "area": "all",
+ "passed": true,
+ "runs": [
+  {
+   "run": "split42",
+   "split_seed": 46,
+   "train_seed": 46,
+   "chips": {
+    "train": 230,
+    "val": 73,
+    "test": 43
+   },
+   "train_classes": {
+    "metal": 7358,
+    "concrete": 543,
+    "tiles": 43
+   },
+   "val_classes": {
+    "concrete": 173,
+    "metal": 1902,
+    "tiles": 12
+   },
+   "best_epoch": 4,
+   "epochs_run": 8,
+   "seconds": 146.2,
+   "val": {
+    "base": {
+     "accuracy": 0.9147,
+     "macro_f1": 0.5794,
+     "metal_f1": 0.9543,
+     "concrete_f1": 0.6685,
+     "tiles_f1": 0.1154
+    },
+    "tuned": {
+     "accuracy": 0.9454,
+     "macro_f1": 0.7698,
+     "metal_f1": 0.9697,
+     "concrete_f1": 0.7335,
+     "tiles_f1": 0.6061
+    }
+   },
+   "threshold": {
+    "threshold": 0.5,
+    "train_best": 0.35,
+    "val_score": 0.8879,
+    "val_score_default": 0.8879,
+    "val_answered": 0.977
+   },
+   "test": {
+    "classes": {
+     "metal": 1421,
+     "concrete": 76,
+     "tiles": 9
+    },
+    "base": {
+     "accuracy": 0.9323,
+     "macro_f1": 0.5374,
+     "metal_f1": 0.9704,
+     "concrete_f1": 0.5548,
+     "tiles_f1": 0.087
+    },
+    "tuned": {
+     "accuracy": 0.9641,
+     "macro_f1": 0.574,
+     "metal_f1": 0.9813,
+     "concrete_f1": 0.7407,
+     "tiles_f1": 0
+    },
+    "intervals": {
+     "method": "block jackknife",
+     "level": 0.95,
+     "blocks": 5,
+     "groups": 4,
+     "block_size": 4,
+     "metrics": {
+      "accuracy": [
+       0.8796,
+       1.0486
+      ],
+      "macro_f1": [
+       0.517,
+       0.631
+      ]
+     },
+     "change": {
+      "accuracy": [
+       -0.0713,
+       0.1351
+      ],
+      "macro_f1": [
+       -0.1499,
+       0.2232
+      ]
+     }
+    }
+   }
+  },
+  {
+   "run": "split42-seed0",
+   "split_seed": 46,
+   "train_seed": 0,
+   "chips": {
+    "train": 230,
+    "val": 73,
+    "test": 43
+   },
+   "train_classes": {
+    "metal": 7358,
+    "concrete": 543,
+    "tiles": 43
+   },
+   "val_classes": {
+    "concrete": 173,
+    "metal": 1902,
+    "tiles": 12
+   },
+   "best_epoch": 6,
+   "epochs_run": 10,
+   "seconds": 183.4,
+   "val": {
+    "base": {
+     "accuracy": 0.9147,
+     "macro_f1": 0.5794,
+     "metal_f1": 0.9543,
+     "concrete_f1": 0.6685,
+     "tiles_f1": 0.1154
+    },
+    "tuned": {
+     "accuracy": 0.9315,
+     "macro_f1": 0.7803,
+     "metal_f1": 0.9615,
+     "concrete_f1": 0.6898,
+     "tiles_f1": 0.6897
+    }
+   },
+   "threshold": {
+    "threshold": 0.4,
+    "train_best": 0.4,
+    "val_score": 0.863,
+    "val_score_default": 0.8582,
+    "val_answered": 0.9981
+   },
+   "test": {
+    "classes": {
+     "metal": 1421,
+     "concrete": 76,
+     "tiles": 9
+    },
+    "base": {
+     "accuracy": 0.9323,
+     "macro_f1": 0.5374,
+     "metal_f1": 0.9704,
+     "concrete_f1": 0.5548,
+     "tiles_f1": 0.087
+    },
+    "tuned": {
+     "accuracy": 0.9595,
+     "macro_f1": 0.5624,
+     "metal_f1": 0.9788,
+     "concrete_f1": 0.7086,
+     "tiles_f1": 0
+    },
+    "intervals": {
+     "method": "block jackknife",
+     "level": 0.95,
+     "blocks": 5,
+     "groups": 4,
+     "block_size": 4,
+     "metrics": {
+      "accuracy": [
+       0.8596,
+       1.0594
+      ],
+      "macro_f1": [
+       0.4988,
+       0.6261
+      ]
+     },
+     "change": {
+      "accuracy": [
+       -0.061,
+       0.1155
+      ],
+      "macro_f1": [
+       -0.1682,
+       0.2183
+      ]
+     }
+    }
+   }
+  },
+  {
+   "run": "split42-seed1",
+   "split_seed": 46,
+   "train_seed": 1,
+   "chips": {
+    "train": 230,
+    "val": 73,
+    "test": 43
+   },
+   "train_classes": {
+    "metal": 7358,
+    "concrete": 543,
+    "tiles": 43
+   },
+   "val_classes": {
+    "concrete": 173,
+    "metal": 1902,
+    "tiles": 12
+   },
+   "best_epoch": 7,
+   "epochs_run": 10,
+   "seconds": 181.3,
+   "val": {
+    "base": {
+     "accuracy": 0.9147,
+     "macro_f1": 0.5794,
+     "metal_f1": 0.9543,
+     "concrete_f1": 0.6685,
+     "tiles_f1": 0.1154
+    },
+    "tuned": {
+     "accuracy": 0.9439,
+     "macro_f1": 0.7746,
+     "metal_f1": 0.9688,
+     "concrete_f1": 0.7301,
+     "tiles_f1": 0.625
+    }
+   },
+   "threshold": {
+    "threshold": 0.5,
+    "train_best": 0.5,
+    "val_score": 0.8821,
+    "val_score_default": 0.8821,
+    "val_answered": 0.977
+   },
+   "test": {
+    "classes": {
+     "metal": 1421,
+     "concrete": 76,
+     "tiles": 9
+    },
+    "base": {
+     "accuracy": 0.9323,
+     "macro_f1": 0.5374,
+     "metal_f1": 0.9704,
+     "concrete_f1": 0.5548,
+     "tiles_f1": 0.087
+    },
+    "tuned": {
+     "accuracy": 0.9628,
+     "macro_f1": 0.5708,
+     "metal_f1": 0.9806,
+     "concrete_f1": 0.7317,
+     "tiles_f1": 0
+    },
+    "intervals": {
+     "method": "block jackknife",
+     "level": 0.95,
+     "blocks": 5,
+     "groups": 4,
+     "block_size": 4,
+     "metrics": {
+      "accuracy": [
+       0.8739,
+       1.0518
+      ],
+      "macro_f1": [
+       0.5093,
+       0.6322
+      ]
+     },
+     "change": {
+      "accuracy": [
+       -0.0692,
+       0.1303
+      ],
+      "macro_f1": [
+       -0.1579,
+       0.2246
+      ]
+     }
+    }
+   }
+  },
+  {
+   "run": "split52",
+   "split_seed": 53,
+   "train_seed": 53,
+   "chips": {
+    "train": 216,
+    "val": 67,
+    "test": 52
+   },
+   "train_classes": {
+    "metal": 6728,
+    "concrete": 539,
+    "tiles": 41
+   },
+   "val_classes": {
+    "concrete": 154,
+    "metal": 2109,
+    "tiles": 16
+   },
+   "best_epoch": 6,
+   "epochs_run": 10,
+   "seconds": 191.3,
+   "val": {
+    "base": {
+     "accuracy": 0.9065,
+     "macro_f1": 0.5724,
+     "metal_f1": 0.9536,
+     "concrete_f1": 0.5502,
+     "tiles_f1": 0.2133
+    },
+    "tuned": {
+     "accuracy": 0.9566,
+     "macro_f1": 0.7199,
+     "metal_f1": 0.9769,
+     "concrete_f1": 0.7385,
+     "tiles_f1": 0.4444
+    }
+   },
+   "threshold": {
+    "threshold": 0.35,
+    "train_best": 0.35,
+    "val_score": 0.9131,
+    "val_score_default": 0.9092,
+    "val_answered": 1
+   },
+   "test": {
+    "classes": {
+     "metal": 1386,
+     "concrete": 80,
+     "tiles": 10
+    },
+    "base": {
+     "accuracy": 0.9289,
+     "macro_f1": 0.5429,
+     "metal_f1": 0.9649,
+     "concrete_f1": 0.6049,
+     "tiles_f1": 0.0588
+    },
+    "tuned": {
+     "accuracy": 0.9553,
+     "macro_f1": 0.56,
+     "metal_f1": 0.9768,
+     "concrete_f1": 0.7033,
+     "tiles_f1": 0
+    },
+    "intervals": {
+     "method": "block jackknife",
+     "level": 0.95,
+     "blocks": 5,
+     "groups": 4,
+     "block_size": 4,
+     "metrics": {
+      "accuracy": [
+       0.8409,
+       1.0696
+      ],
+      "macro_f1": [
+       0.468,
+       0.652
+      ]
+     },
+     "change": {
+      "accuracy": [
+       -0.0562,
+       0.1091
+      ],
+      "macro_f1": [
+       -0.0679,
+       0.1022
+      ]
+     }
+    }
+   }
+  },
+  {
+   "run": "split62",
+   "split_seed": 63,
+   "train_seed": 63,
+   "chips": {
+    "train": 232,
+    "val": 77,
+    "test": 45
+   },
+   "train_classes": {
+    "metal": 7365,
+    "concrete": 498,
+    "tiles": 46
+   },
+   "val_classes": {
+    "concrete": 233,
+    "metal": 2002,
+    "tiles": 17
+   },
+   "best_epoch": 4,
+   "epochs_run": 10,
+   "seconds": 191.6,
+   "val": {
+    "base": {
+     "accuracy": 0.9205,
+     "macro_f1": 0.6059,
+     "metal_f1": 0.9579,
+     "concrete_f1": 0.7264,
+     "tiles_f1": 0.1333
+    },
+    "tuned": {
+     "accuracy": 0.9636,
+     "macro_f1": 0.8725,
+     "metal_f1": 0.98,
+     "concrete_f1": 0.8376,
+     "tiles_f1": 0.8
+    }
+   },
+   "threshold": {
+    "threshold": 0.45,
+    "train_best": 0.45,
+    "val_score": 0.9272,
+    "val_score_default": 0.9245,
+    "val_answered": 0.9956
+   },
+   "test": {
+    "classes": {
+     "metal": 1371,
+     "concrete": 76,
+     "tiles": 7
+    },
+    "base": {
+     "accuracy": 0.9216,
+     "macro_f1": 0.4858,
+     "metal_f1": 0.9637,
+     "concrete_f1": 0.4937,
+     "tiles_f1": 0
+    },
+    "tuned": {
+     "accuracy": 0.9587,
+     "macro_f1": 0.5567,
+     "metal_f1": 0.9788,
+     "concrete_f1": 0.6914,
+     "tiles_f1": 0
+    },
+    "intervals": {
+     "method": "block jackknife",
+     "level": 0.95,
+     "blocks": 5,
+     "groups": 4,
+     "block_size": 4,
+     "metrics": {
+      "accuracy": [
+       0.8467,
+       1.0708
+      ],
+      "macro_f1": [
+       0.4482,
+       0.6653
+      ]
+     },
+     "change": {
+      "accuracy": [
+       -0.0798,
+       0.1541
+      ],
+      "macro_f1": [
+       0.0193,
+       0.1226
+      ]
+     }
+    }
+   }
+  },
+  {
+   "run": "split72",
+   "split_seed": 76,
+   "train_seed": 76,
+   "chips": {
+    "train": 246,
+    "val": 63,
+    "test": 42
+   },
+   "train_classes": {
+    "concrete": 568,
+    "metal": 7204,
+    "tiles": 43
+   },
+   "val_classes": {
+    "metal": 2508,
+    "concrete": 188,
+    "tiles": 18
+   },
+   "best_epoch": 5,
+   "epochs_run": 9,
+   "seconds": 188.9,
+   "val": {
+    "base": {
+     "accuracy": 0.9433,
+     "macro_f1": 0.6148,
+     "metal_f1": 0.9715,
+     "concrete_f1": 0.7326,
+     "tiles_f1": 0.1404
+    },
+    "tuned": {
+     "accuracy": 0.9702,
+     "macro_f1": 0.8798,
+     "metal_f1": 0.9843,
+     "concrete_f1": 0.7903,
+     "tiles_f1": 0.8649
+    }
+   },
+   "threshold": {
+    "threshold": 0.5,
+    "train_best": 0.35,
+    "val_score": 0.9418,
+    "val_score_default": 0.9418,
+    "val_answered": 0.9926
+   },
+   "test": {
+    "classes": {
+     "metal": 1149,
+     "concrete": 48,
+     "tiles": 6
+    },
+    "base": {
+     "accuracy": 0.931,
+     "macro_f1": 0.5185,
+     "metal_f1": 0.9646,
+     "concrete_f1": 0.4956,
+     "tiles_f1": 0.0952
+    },
+    "tuned": {
+     "accuracy": 0.9534,
+     "macro_f1": 0.5323,
+     "metal_f1": 0.9763,
+     "concrete_f1": 0.6207,
+     "tiles_f1": 0
+    },
+    "intervals": {
+     "method": "block jackknife",
+     "level": 0.95,
+     "blocks": 4,
+     "groups": 3,
+     "block_size": 4,
+     "metrics": {
+      "accuracy": [
+       0.6973,
+       1.2096
+      ],
+      "macro_f1": [
+       0.4581,
+       0.6066
+      ]
+     },
+     "change": {
+      "accuracy": [
+       -0.1132,
+       0.1581
+      ],
+      "macro_f1": [
+       -0.1843,
+       0.212
+      ]
+     }
+    }
+   }
+  },
+  {
+   "run": "split82",
+   "split_seed": 82,
+   "train_seed": 82,
+   "chips": {
+    "train": 253,
+    "val": 73,
+    "test": 39
+   },
+   "train_classes": {
+    "metal": 8235,
+    "concrete": 595,
+    "tiles": 44
+   },
+   "val_classes": {
+    "metal": 2350,
+    "concrete": 142,
+    "tiles": 16
+   },
+   "best_epoch": 7,
+   "epochs_run": 10,
+   "seconds": 199.6,
+   "val": {
+    "base": {
+     "accuracy": 0.9402,
+     "macro_f1": 0.6242,
+     "metal_f1": 0.97,
+     "concrete_f1": 0.6486,
+     "tiles_f1": 0.254
+    },
+    "tuned": {
+     "accuracy": 0.9661,
+     "macro_f1": 0.7265,
+     "metal_f1": 0.982,
+     "concrete_f1": 0.7857,
+     "tiles_f1": 0.4118
+    }
+   },
+   "threshold": {
+    "threshold": 0.45,
+    "train_best": 0.45,
+    "val_score": 0.9318,
+    "val_score_default": 0.9294,
+    "val_answered": 0.994
+   },
+   "test": {
+    "classes": {
+     "metal": 826,
+     "concrete": 86,
+     "tiles": 7
+    },
+    "base": {
+     "accuracy": 0.8553,
+     "macro_f1": 0.4693,
+     "metal_f1": 0.9292,
+     "concrete_f1": 0.4787,
+     "tiles_f1": 0
+    },
+    "tuned": {
+     "accuracy": 0.9195,
+     "macro_f1": 0.548,
+     "metal_f1": 0.9564,
+     "concrete_f1": 0.6875,
+     "tiles_f1": 0
+    },
+    "intervals": {
+     "method": "block jackknife",
+     "level": 0.95,
+     "blocks": 5,
+     "groups": 3,
+     "block_size": 4,
+     "metrics": {
+      "accuracy": [
+       0.6951,
+       1.1438
+      ],
+      "macro_f1": [
+       0.3395,
+       0.7565
+      ]
+     },
+     "change": {
+      "accuracy": [
+       0.0579,
+       0.0705
+      ],
+      "macro_f1": [
+       0.0197,
+       0.1376
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

@@ -81,7 +81,8 @@ request. Merged branches are kept, not deleted, as a record.
 | `feat/results-notes` | base-v2 results: base val scores and the int8 check | Finished, merged into `dev` |
 | `feat/fair-finetune` | Library v0.2.0: class numbers, zoom 18, fine-tuning one area at one zoom | Finished, merged into `dev` |
 | `feat/footprint-checks` | Library v0.2.1: too large, broken and missing polygons in a footprint file | Finished, merged into `dev` |
-| `feat/v0.3.0-review` | HOT's review of the fAIr package: unknown buildings, training rules, scores per chip, threshold fitting | In progress |
+| `feat/v0.3.0-review` | HOT's review of the fAIr package: unknown buildings, training rules, scores per chip, threshold fitting | Finished, merged into `dev` |
+| `feat/nairobi-example` | The fine-tune example of the fAIr package: all labelled Nairobi, its seven runs and their scores | In progress |
 
 New branches start from `dev` and are named by kind:
 
