@@ -2,3 +2,4 @@
 geopandas
 pyarrow
 pyyaml
+matplotlib
