@@ -80,3 +80,12 @@ def test_the_t4_cell_saves_every_run_on_drive_and_ends_with_the_report():
     assert lines[-1] == "!python -m $RUN --report 19"  # the highest settings, and six areas with three seeds
     (out,) = (line for line in lines if line.startswith("OUT = "))
     assert "--copy-to {DRIVE}/fair_area/{REPO_SHA[:7]}" in out  # results of another commit are not reused
+
+
+def test_the_nairobi_cell_pins_what_it_downloads():
+    (cell,) = code_cells("colab_nairobi_runs.ipynb")
+    source = "".join(cell["source"])
+    names = ("REPO_SHA", "HOT_SHA", "WEIGHTS_SHA")
+    pins = {name: source.split(f'{name} = "', 1)[1].split('"', 1)[0] for name in names}
+    assert all(len(pin) == 40 and set(pin) <= set("0123456789abcdef") for pin in pins.values())
+    assert "fair-py-ops==0.11.0" in source  # the split of the fAIr package
