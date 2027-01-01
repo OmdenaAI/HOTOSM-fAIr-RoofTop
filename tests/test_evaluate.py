@@ -149,3 +149,93 @@ def test_paired_bootstrap_supported_drops_small_classes():
     d = paired_bootstrap(y, a, y, blocks, n_boot=50, min_support=20)
     full = report(y, a, min_support=20)
     assert d["macro_f1_supported"]["delta"] == pytest.approx(1.0 - full["macro_f1_supported"])
+
+
+def counts(pairs):
+    from fair_rooftop.evaluate import roof_counts
+
+    y_true, y_pred = zip(*pairs, strict=True)
+    return roof_counts(np.array(y_true), np.array(y_pred))
+
+
+def test_scores_from_counts_are_the_scores_of_the_report():
+    from fair_rooftop.evaluate import scores_from_counts
+
+    rng = np.random.default_rng(3)
+    y_true, y_pred = rng.integers(0, 3, 50), rng.integers(0, 5, 50)
+    parts = [counts(list(zip(y_true[i::4], y_pred[i::4], strict=True))) for i in range(4)]
+    summed = {k: sum(p[k] for p in parts) for k in parts[0]}
+    rep = report(y_true, y_pred)
+    got = scores_from_counts(summed)
+    assert set(got) == {"accuracy", "macro_f1", "metal_f1", "concrete_f1", "tiles_f1"}  # the classes present
+    assert got["accuracy"] == pytest.approx(rep["accuracy"])
+    assert got["macro_f1"] == pytest.approx(rep["macro_f1"])
+    assert got["tiles_f1"] == pytest.approx(rep["classes"]["tiles"]["f1"])
+
+
+def test_counts_of_different_chips_have_the_same_keys():
+    assert counts([(0, 0)]).keys() == counts([(5, 1)]).keys()  # HOT's sum_counts adds them key by key
+    assert all(type(v) is int for v in counts([(0, 0)]).values())
+
+
+def test_no_roofs_cannot_be_scored():
+    from fair_rooftop.evaluate import roof_counts, scores_from_counts
+
+    with pytest.raises(ValueError, match="no roofs"):
+        scores_from_counts(roof_counts(np.zeros(0, int), np.zeros(0, int)))
+
+
+def tuned(train, val):
+    """`train` and `val` are lists of (confidence, right, how many such roofs)."""
+    from fair_rooftop.evaluate import tune_threshold
+
+    def arrays(rows):
+        n = [r[2] for r in rows]
+        return np.repeat([r[0] for r in rows], n), np.repeat([r[1] for r in rows], n).astype(bool)
+
+    return tune_threshold(*arrays(train), *arrays(val))
+
+
+SURE = (0.95, True, 90)
+
+
+def test_threshold_rises_past_answers_that_are_mostly_wrong():
+    wrong = [SURE, (0.57, False, 9), (0.57, True, 1)]
+    assert tuned(wrong, wrong)["threshold"] == 0.6
+
+
+def test_threshold_falls_to_keep_answers_that_are_mostly_right():
+    right = [SURE, (0.42, True, 9), (0.42, False, 1)]
+    assert tuned(right, right)["threshold"] == 0.4
+
+
+def test_equal_thresholds_give_the_one_nearest_the_default():
+    sure = [SURE]
+    got = tuned(sure, sure)
+    assert got["threshold"] == 0.5 and got["train_best"] == 0.5
+
+
+def test_a_gain_that_chance_can_give_is_refused():
+    train = [SURE, (0.42, True, 9)]
+    assert tuned(train, [SURE, (0.42, True, 1)])["threshold"] == 0.5  # one roof
+    assert tuned(train, [SURE, (0.42, True, 2)])["threshold"] == 0.4  # two roofs, both right
+    # 100 answers change and 10 more are right than wrong: as much as tossing a coin can give
+    assert tuned(train, [SURE, (0.42, True, 55), (0.42, False, 45)])["threshold"] == 0.5
+    assert tuned(train, [SURE, (0.42, True, 60), (0.42, False, 40)])["threshold"] == 0.4
+
+
+def test_a_higher_threshold_must_still_answer_most_roofs():
+    wrong = [(0.95, True, 80), (0.57, False, 20)]
+    got = tuned(wrong, wrong)
+    assert (got["train_best"], got["threshold"]) == (0.6, 0.5)  # it would answer 80 %
+
+
+def test_tuning_reports_both_scores():
+    got = tuned([SURE, (0.42, True, 10)], [SURE, (0.42, True, 10)])
+    assert got == {
+        "threshold": 0.4,
+        "train_best": 0.4,
+        "val_score": pytest.approx(1.0),
+        "val_score_default": pytest.approx(0.9),
+        "val_answered": pytest.approx(1.0),
+    }

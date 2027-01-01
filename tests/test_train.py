@@ -14,7 +14,9 @@ from fair_rooftop.model import RoofClassifier, pool_logits_torch
 from fair_rooftop.params import CLASSES, ZOOMS
 from fair_rooftop.train import (
     TrainConfig,
+    chip_counts,
     finetune,
+    fit_threshold,
     lr_factor,
     param_groups,
     save_checkpoint,
@@ -558,3 +560,48 @@ def test_training_samples_are_writable(toy_cache):
     for epoch in range(8):  # a rotation by 0 degrees passes the resized arrays on without a copy
         image, weights, _ = make_sample(toy_cache, 0, 19, np.random.default_rng(epoch))
         assert image.flags.writeable and weights.flags.writeable
+
+
+def test_chip_counts_add_up_to_the_scores_of_the_checkpoint(toy_set, tmp_path):
+    from fair_rooftop.evaluate import scores_from_counts
+
+    cache = write_cache(toy_set, tmp_path / "z19", zooms=(19,))
+    _, path = _saved_base(tmp_path)
+    counts = chip_counts(path, cache, "cpu")
+    assert len(counts) > 1
+    assert set(counts) <= {p.name for p in (toy_set / "oam").glob("OAM-*-19.tif")}
+    summed = {k: sum(c[k] for c in counts.values()) for k in next(iter(counts.values()))}
+    assert scores_from_counts(summed) == pytest.approx(score_checkpoint(path, cache, "cpu"))
+
+
+def test_the_base_model_keeps_the_default_threshold(metal_cache, tmp_path, monkeypatch):
+    base, path = _saved_base(tmp_path)
+    save_checkpoint({"model": base, "config": {}, "epoch": -1, "score": 0.0}, path)
+    monkeypatch.setattr(train_mod, "evaluate_cache", lambda *a: pytest.fail("no roof should be read"))
+    assert fit_threshold(path, metal_cache, metal_cache, seed=1, device="cpu") == {"threshold": 0.5}
+
+
+def test_threshold_is_fitted_on_a_sample_of_the_training_roofs(metal_cache, tmp_path, monkeypatch):
+    _, path = _saved_base(tmp_path)
+    monkeypatch.setattr(train_mod, "TUNE_ROOFS", 3)
+    read = []
+
+    def evaluate(model, cache, zoom, batch_size, device, amp, smoothing, roofs=None):
+        n = cache.n_roofs if roofs is None else len(roofs)
+        read.append(n)
+        zeros = np.zeros(n, np.int64)
+        return {"loss": 1.0, "y_true": zeros, "y_pred": zeros, "confidence": np.full(n, 0.42)}
+
+    monkeypatch.setattr(train_mod, "evaluate_cache", evaluate)
+    got = fit_threshold(path, metal_cache, metal_cache, seed=1, device="cpu")
+    assert read == [3, metal_cache.n_roofs] and metal_cache.n_roofs > 3
+    assert got["threshold"] == 0.4  # every roof is right at a confidence of 0.42
+
+
+def test_evaluating_some_roofs_gives_their_answers(metal_cache):
+    torch.manual_seed(0)
+    model = RoofClassifier(pretrained=False)
+    everything = train_mod.evaluate_cache(model, metal_cache, 19, 8, "cpu")
+    some = train_mod.evaluate_cache(model, metal_cache, 19, 8, "cpu", roofs=np.array([1, 4]))
+    np.testing.assert_allclose(some["confidence"], everything["confidence"][[1, 4]], rtol=1e-4)
+    assert len(some["y_true"]) == 2

@@ -21,6 +21,10 @@ New in v0.3.0 (not released yet):
   right.
 - Training stops after `patience` epochs in a row with neither a new best score nor a new lowest validation loss. The
   warm-up does not count. Before, only the score counted.
+- `area.labelled_chips` names the chips to split when another tool makes the split, such as fAIr's `spatial_split`.
+  `train.chip_counts` and `evaluate.scores_from_counts` score a model chip by chip.
+- `train.fit_threshold` fits the confidence threshold of a fine-tuned model to its area. It keeps 0.5 unless another
+  threshold is clearly better on the validation roofs.
 
 New in v0.2.1: prediction and fine-tuning check a footprint file better. Answers for normal buildings are the same.
 

@@ -19,9 +19,11 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
 from fair_rooftop.dataset import RoofCache, make_sample, plan_mixed
-from fair_rooftop.evaluate import macro_f1, report
+from fair_rooftop.evaluate import macro_f1, merc_block, report, roof_counts, tune_threshold
 from fair_rooftop.model import BACKBONE, RoofClassifier, load_checkpoint, pool_logits_torch
-from fair_rooftop.params import ZOOMS
+from fair_rooftop.params import CONFIDENCE_THRESHOLD, ZOOMS
+
+TUNE_ROOFS = 1000  # training roofs that `fit_threshold` reads: about 80 s on a laptop's processor
 
 log = logging.getLogger(__name__)
 
@@ -152,14 +154,18 @@ def evaluate_cache(
     device,
     amp: bool = False,
     label_smoothing: float = 0.0,
+    roofs: np.ndarray | None = None,
 ) -> dict:
     """Macro-F1 and mean cross-entropy (`loss`) of the plain (unaugmented) crops of every roof in a cache at
-    one zoom, with every roof's predicted class (`y_pred`) and its probability (`confidence`)."""
+    one zoom, or of the numbers in `roofs`, with each roof's predicted class (`y_pred`) and its probability
+    (`confidence`)."""
+    roofs = np.arange(cache.n_roofs) if roofs is None else roofs
+    y_true = cache.labels[roofs]
     device = torch.device(device)
     model.eval()
     preds, confs, loss_sum = [], [], 0.0
-    for start in range(0, cache.n_roofs, batch_size):
-        samples = [make_sample(cache, i, zoom) for i in range(start, min(start + batch_size, cache.n_roofs))]
+    for start in range(0, len(roofs), batch_size):
+        samples = [make_sample(cache, int(i), zoom) for i in roofs[start : start + batch_size]]
         image = torch.from_numpy(np.stack([s[0] for s in samples])).to(device)
         weights = torch.from_numpy(np.stack([s[1] for s in samples])).to(device)
         with _autocast(device, amp):
@@ -173,9 +179,9 @@ def evaluate_cache(
     y_pred = np.concatenate(preds) if preds else np.zeros(0, np.int64)
     confidence = np.concatenate(confs) if confs else np.zeros(0, np.float32)
     return {
-        "macro_f1": macro_f1(cache.labels, y_pred),
-        "loss": loss_sum / max(1, cache.n_roofs),
-        "y_true": cache.labels,
+        "macro_f1": macro_f1(y_true, y_pred),
+        "loss": loss_sum / max(1, len(roofs)),
+        "y_true": y_true,
         "y_pred": y_pred,
         "confidence": confidence,
     }
@@ -214,6 +220,11 @@ def _evaluate_checkpoint(
 ) -> dict[int, dict]:
     """`_evaluate_zooms` of the model loaded from `checkpoint`; raises if its loss is not finite."""
     by_zoom = _evaluate_zooms(model, cache, cfg, device, amp)
+    _check_valid(checkpoint, by_zoom, device)
+    return by_zoom
+
+
+def _check_valid(checkpoint: Path | str, by_zoom: dict[int, dict], device: torch.device) -> None:
     if not _is_valid(by_zoom):
         cause, advice = "the file is damaged", "Use another checkpoint"
         if device.type != "cpu":
@@ -221,7 +232,6 @@ def _evaluate_checkpoint(
             advice += ", or run on the CPU"
         loss = _zoom_mean(by_zoom, "loss")
         raise ValueError(f"{checkpoint} gives no valid predictions (its loss is {loss}): {cause}. {advice}")
-    return by_zoom
 
 
 def _truncate_metrics(path: Path, last_epoch: int) -> None:
@@ -501,3 +511,50 @@ def score_checkpoint(checkpoint: Path, cache: RoofCache, device: str | None = No
         f1 = {f"{name}_f1": c["f1"] for name, c in rep["classes"].items() if c["support"]}
         by_zoom[zoom] = {"accuracy": rep["accuracy"], "macro_f1": rep["macro_f1"], **f1}
     return {key: _zoom_mean(by_zoom, key) for key in by_zoom[cache.zooms[0]]}
+
+
+def _predict_checkpoint(
+    checkpoint: Path, caches: list[tuple[RoofCache, np.ndarray | None]], device: str | None
+) -> list[dict]:
+    """`evaluate_cache` of a checkpoint on each (one-zoom cache, roofs); raises if a loss is not finite."""
+    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    model, state = load_checkpoint(checkpoint, device)
+    cfg = TrainConfig.from_dict(state["config"])
+    amp = cfg.amp and device.type == "cuda"
+    out = []
+    for cache, roofs in caches:
+        _check_has_roofs(cache)
+        (zoom,) = cache.zooms
+        out.append(
+            evaluate_cache(model, cache, zoom, cfg.val_batch_size, device, amp, cfg.label_smoothing, roofs)
+        )
+        _check_valid(checkpoint, {zoom: out[-1]}, device)
+    return out
+
+
+def chip_counts(checkpoint: Path, cache: RoofCache, device: str | None = None) -> dict[str, dict[str, int]]:
+    """`evaluate.roof_counts` of a checkpoint for each chip of a one-zoom cache, by chip name. Summed over the
+    chips, `evaluate.scores_from_counts` gives the numbers of `score_checkpoint`."""
+    (r,) = _predict_checkpoint(checkpoint, [(cache, None)], device)
+    (zoom,) = cache.zooms
+    tiles = [merc_block(cache.geometry(i, zoom)[0], zoom).split("/") for i in range(cache.n_roofs)]
+    chips = np.array([f"OAM-{x}-{y}-{z}.tif" for z, x, y in tiles])
+    return {
+        str(chip): roof_counts(r["y_true"][chips == chip], r["y_pred"][chips == chip])
+        for chip in np.unique(chips)
+    }
+
+
+def fit_threshold(
+    checkpoint: Path, train_cache: RoofCache, val_cache: RoofCache, seed: int, device: str | None = None
+) -> dict[str, float]:
+    """`evaluate.tune_threshold` for a checkpoint that `finetune` wrote, on up to TUNE_ROOFS random training
+    roofs and all validation roofs. If the checkpoint holds the starting weights, the default stays and no
+    roof is read: that threshold was chosen for them on far more roofs."""
+    if torch.load(checkpoint, map_location="cpu", weights_only=True)["epoch"] == -1:
+        return {"threshold": CONFIDENCE_THRESHOLD}
+    order = np.random.default_rng(seed).permutation(train_cache.n_roofs)
+    results = _predict_checkpoint(
+        checkpoint, [(train_cache, np.sort(order[:TUNE_ROOFS])), (val_cache, None)], device
+    )
+    return tune_threshold(*(v for r in results for v in (r["confidence"], r["y_true"] == r["y_pred"])))
